@@ -1,6 +1,8 @@
 package cmd
 
 import (
+	"encoding/json"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -366,5 +368,139 @@ func TestRunHistory_FilteredByJob(t *testing.T) {
 	historyLimit = 20
 	if err := runHistory(nil, nil); err != nil {
 		t.Fatalf("runHistory(--job hello) unexpected error: %v", err)
+	}
+}
+
+func TestRunExport(t *testing.T) {
+	setupTestDB(t)
+	addTestJob(t, "hello", "echo hello", "every minute", "* * * * *")
+	addTestJob(t, "backup", "python backup.py", "every night", "0 2 * * *")
+
+	outFile := filepath.Join(t.TempDir(), "jobs.json")
+	exportFile = outFile
+	if err := runExport(nil, nil); err != nil {
+		t.Fatalf("runExport() unexpected error: %v", err)
+	}
+	exportFile = "" // reset
+
+	data, err := os.ReadFile(outFile)
+	if err != nil {
+		t.Fatalf("ReadFile() unexpected error: %v", err)
+	}
+	var got []exportedJob
+	if err := json.Unmarshal(data, &got); err != nil {
+		t.Fatalf("json.Unmarshal() unexpected error: %v", err)
+	}
+	if len(got) != 2 {
+		t.Errorf("runExport() = %d jobs, want 2", len(got))
+	}
+}
+
+func TestRunImport(t *testing.T) {
+	setupTestDB(t)
+
+	jobs := []exportedJob{
+		{Name: "hello", Command: "echo hello", Schedule: "every minute", Retries: 0, Timeout: 0},
+		{Name: "backup", Command: "python backup.py", Schedule: "every night", Retries: 2, Timeout: 60},
+	}
+	data, _ := json.Marshal(jobs)
+	f, err := os.CreateTemp(t.TempDir(), "*.json")
+	if err != nil {
+		t.Fatalf("CreateTemp() unexpected error: %v", err)
+	}
+	f.Write(data)
+	f.Close()
+
+	importOverwrite = false
+	if err := runImport(nil, []string{f.Name()}); err != nil {
+		t.Fatalf("runImport() unexpected error: %v", err)
+	}
+
+	database, err := db.Open(cfg.DBPath)
+	if err != nil {
+		t.Fatalf("db.Open() unexpected error: %v", err)
+	}
+	defer database.Close()
+
+	got, err := db.GetJob(database, "backup")
+	if err != nil {
+		t.Fatalf("db.GetJob() unexpected error: %v", err)
+	}
+	if got.MaxRetries != 2 {
+		t.Errorf("runImport() MaxRetries = %d, want 2", got.MaxRetries)
+	}
+	if got.TimeoutSeconds != 60 {
+		t.Errorf("runImport() TimeoutSeconds = %d, want 60", got.TimeoutSeconds)
+	}
+}
+
+func TestRunImport_SkipExisting(t *testing.T) {
+	setupTestDB(t)
+	addTestJob(t, "hello", "echo hello", "every minute", "* * * * *")
+
+	jobs := []exportedJob{
+		{Name: "hello", Command: "echo changed", Schedule: "every hour", Retries: 0, Timeout: 0},
+	}
+	data, _ := json.Marshal(jobs)
+	f, err := os.CreateTemp(t.TempDir(), "*.json")
+	if err != nil {
+		t.Fatalf("CreateTemp() unexpected error: %v", err)
+	}
+	f.Write(data)
+	f.Close()
+
+	importOverwrite = false
+	if err := runImport(nil, []string{f.Name()}); err != nil {
+		t.Fatalf("runImport() unexpected error: %v", err)
+	}
+
+	database, err := db.Open(cfg.DBPath)
+	if err != nil {
+		t.Fatalf("db.Open() unexpected error: %v", err)
+	}
+	defer database.Close()
+
+	got, err := db.GetJob(database, "hello")
+	if err != nil {
+		t.Fatalf("db.GetJob() unexpected error: %v", err)
+	}
+	if got.Command != "echo hello" {
+		t.Errorf("runImport() skip: Command = %q, want original %q", got.Command, "echo hello")
+	}
+}
+
+func TestRunImport_Overwrite(t *testing.T) {
+	setupTestDB(t)
+	addTestJob(t, "hello", "echo hello", "every minute", "* * * * *")
+
+	jobs := []exportedJob{
+		{Name: "hello", Command: "echo changed", Schedule: "every hour", Retries: 0, Timeout: 0},
+	}
+	data, _ := json.Marshal(jobs)
+	f, err := os.CreateTemp(t.TempDir(), "*.json")
+	if err != nil {
+		t.Fatalf("CreateTemp() unexpected error: %v", err)
+	}
+	f.Write(data)
+	f.Close()
+
+	importOverwrite = true
+	if err := runImport(nil, []string{f.Name()}); err != nil {
+		t.Fatalf("runImport(--overwrite) unexpected error: %v", err)
+	}
+	importOverwrite = false // reset
+
+	database, err := db.Open(cfg.DBPath)
+	if err != nil {
+		t.Fatalf("db.Open() unexpected error: %v", err)
+	}
+	defer database.Close()
+
+	got, err := db.GetJob(database, "hello")
+	if err != nil {
+		t.Fatalf("db.GetJob() unexpected error: %v", err)
+	}
+	if got.Command != "echo changed" {
+		t.Errorf("runImport(--overwrite) Command = %q, want %q", got.Command, "echo changed")
 	}
 }
