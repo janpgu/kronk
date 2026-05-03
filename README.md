@@ -86,6 +86,8 @@ kronk trigger backup
 | `kronk remove <name>` | Remove a job and its history |
 | `kronk prune [--days N]` | Delete run history older than N days (default 30) |
 | `kronk edit` | Edit all jobs in $EDITOR |
+| `kronk export [--file jobs.json]` | Export all job definitions to JSON |
+| `kronk import <file> [--overwrite]` | Import job definitions from a JSON file |
 | `kronk setup` | Register kronk with the system scheduler |
 | `kronk doctor` | Print config and setup instructions |
 | `kronk version` | Print the kronk version |
@@ -130,6 +132,25 @@ kronk add "python flaky.py" --name flaky --schedule "every hour" --retries 3
 ```
 
 On failure, kronk retries with exponential backoff: 2s, 4s, 8s after each attempt. After all retries are exhausted the job is marked `failed` and won't run again until you reset it with `kronk edit`.
+
+---
+
+## Export and Import
+
+Back up your job definitions or move them to another machine:
+
+```sh
+kronk export --file jobs.json
+kronk import jobs.json
+```
+
+Without `--file`, `export` prints to stdout so you can pipe it:
+
+```sh
+kronk export | ssh remote-host kronk import /dev/stdin
+```
+
+`import` skips jobs that already exist by name. Pass `--overwrite` to update them instead.
 
 ---
 
