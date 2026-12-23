@@ -94,7 +94,7 @@ func runHistory(cmd *cobra.Command, args []string) error {
 			duration,
 			fmt.Sprint(r.Attempt),
 			exitCode,
-			ui.Truncate(output, 40),
+			output,
 		}
 	}
 
