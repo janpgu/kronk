@@ -258,8 +258,8 @@ func TestRunPrune(t *testing.T) {
 		t.Fatalf("db.Open() unexpected error: %v", err)
 	}
 	old := time.Now().Add(-48 * time.Hour)
-	if _, err := db.AddRun(database, &job.Run{JobID: j.ID, StartedAt: old, Attempt: 1}); err != nil {
-		t.Fatalf("db.AddRun() unexpected error: %v", err)
+	if _, err := database.Exec("INSERT INTO runs (job_id, started_at, finished_at) VALUES (?, ?, ?)", j.ID, old, old); err != nil {
+		t.Fatal(err)
 	}
 	database.Close()
 

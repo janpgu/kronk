@@ -3,6 +3,7 @@ package db
 
 import (
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -21,13 +22,21 @@ func Open(path string) (*sql.DB, error) {
 		return nil, fmt.Errorf("could not create database directory %q: %w", dir, err)
 	}
 
-	db, err := sql.Open("sqlite", path)
+	// Concurrent ticks can briefly contend for the SQLite writer lock.
+	sep := "?"
+	if strings.Contains(path, "?") {
+		sep = "&"
+	}
+	db, err := sql.Open("sqlite", path+sep+"_pragma=busy_timeout(5000)")
 	if err != nil {
 		return nil, fmt.Errorf("could not open database: %w", err)
 	}
 
-	// Verify the connection is actually usable.
+	if path == ":memory:" {
+		db.SetMaxOpenConns(1)
+	}
 	if err := db.Ping(); err != nil {
+		db.Close()
 		return nil, fmt.Errorf("could not connect to database: %w", err)
 	}
 
@@ -52,7 +61,10 @@ func Migrate(db *sql.DB) error {
 			created_at       DATETIME,
 			updated_at       DATETIME,
 			last_run_at      DATETIME,
-			next_run_at      DATETIME
+			next_run_at      DATETIME,
+			next_attempt     INTEGER NOT NULL DEFAULT 1,
+			working_dir      TEXT NOT NULL DEFAULT '',
+			args             TEXT NOT NULL DEFAULT 'null'
 		);
 
 		CREATE TABLE IF NOT EXISTS runs (
@@ -63,17 +75,24 @@ func Migrate(db *sql.DB) error {
 			exit_code   INTEGER,
 			stdout      TEXT,
 			stderr      TEXT,
-			attempt     INTEGER DEFAULT 1
+			attempt     INTEGER DEFAULT 1,
+			guarded     INTEGER NOT NULL DEFAULT 0
 		);
+		CREATE INDEX IF NOT EXISTS runs_by_job ON runs(job_id, id DESC);
+		CREATE INDEX IF NOT EXISTS open_runs ON runs(job_id) WHERE finished_at IS NULL;
 	`)
 	if err != nil {
 		return fmt.Errorf("migration failed: %w", err)
 	}
 
-	// Add timeout_seconds to existing databases that predate this column.
-	// SQLite returns "duplicate column name" if it already exists — ignore that.
-	if _, err := db.Exec(`ALTER TABLE jobs ADD COLUMN timeout_seconds INTEGER DEFAULT 0`); err != nil {
-		if !strings.Contains(err.Error(), "duplicate column name") {
+	for _, stmt := range []string{
+		"ALTER TABLE jobs ADD COLUMN timeout_seconds INTEGER DEFAULT 0",
+		"ALTER TABLE jobs ADD COLUMN next_attempt INTEGER NOT NULL DEFAULT 1",
+		"ALTER TABLE jobs ADD COLUMN working_dir TEXT NOT NULL DEFAULT ''",
+		"ALTER TABLE jobs ADD COLUMN args TEXT NOT NULL DEFAULT 'null'",
+		"ALTER TABLE runs ADD COLUMN guarded INTEGER NOT NULL DEFAULT 0",
+	} {
+		if _, err := db.Exec(stmt); err != nil && !strings.Contains(err.Error(), "duplicate column name") {
 			return fmt.Errorf("migration failed: %w", err)
 		}
 	}
@@ -84,10 +103,18 @@ func Migrate(db *sql.DB) error {
 // AddJob inserts a new job and returns the assigned ID.
 func AddJob(db *sql.DB, j *job.Job) (int64, error) {
 	now := time.Now()
+	status := j.Status
+	if status == "" {
+		status = job.StatusActive
+	}
+	args, err := json.Marshal(j.Args)
+	if err != nil {
+		return 0, err
+	}
 	result, err := db.Exec(`
-		INSERT INTO jobs (name, command, schedule_raw, schedule_cron, max_retries, timeout_seconds, status, created_at, updated_at, next_run_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		j.Name, j.Command, j.ScheduleRaw, j.ScheduleCron, j.MaxRetries, j.TimeoutSeconds, job.StatusActive, now, now, j.NextRunAt,
+		INSERT INTO jobs (name, command, schedule_raw, schedule_cron, max_retries, timeout_seconds, status, created_at, updated_at, next_run_at, working_dir, args)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		j.Name, j.Command, j.ScheduleRaw, j.ScheduleCron, j.MaxRetries, j.TimeoutSeconds, status, now, now, j.NextRunAt, j.WorkingDir, string(args),
 	)
 	if err != nil {
 		return 0, fmt.Errorf("could not add job %q: %w", j.Name, err)
@@ -95,9 +122,13 @@ func AddJob(db *sql.DB, j *job.Job) (int64, error) {
 	return result.LastInsertId()
 }
 
+// Older databases may have timeout_seconds appended after next_run_at.
+const jobColumns = `id, name, command, schedule_raw, schedule_cron, max_retries, timeout_seconds,
+	status, created_at, updated_at, last_run_at, next_run_at, next_attempt, working_dir, args`
+
 // GetJob retrieves a single job by name. Returns an error if not found.
 func GetJob(db *sql.DB, name string) (*job.Job, error) {
-	row := db.QueryRow(`SELECT * FROM jobs WHERE name = ?`, name)
+	row := db.QueryRow(`SELECT `+jobColumns+` FROM jobs WHERE name = ?`, name)
 	j, err := scanJob(row)
 	if err == sql.ErrNoRows {
 		return nil, fmt.Errorf("job %q not found", name)
@@ -110,7 +141,7 @@ func GetJob(db *sql.DB, name string) (*job.Job, error) {
 
 // GetAllJobs returns all jobs ordered by name.
 func GetAllJobs(db *sql.DB) ([]*job.Job, error) {
-	rows, err := db.Query(`SELECT * FROM jobs ORDER BY name`)
+	rows, err := db.Query(`SELECT ` + jobColumns + ` FROM jobs ORDER BY name`)
 	if err != nil {
 		return nil, fmt.Errorf("could not list jobs: %w", err)
 	}
@@ -130,7 +161,7 @@ func GetAllJobs(db *sql.DB) ([]*job.Job, error) {
 // GetDueJobs returns all active jobs whose next_run_at is in the past.
 func GetDueJobs(db *sql.DB) ([]*job.Job, error) {
 	rows, err := db.Query(`
-		SELECT * FROM jobs
+		SELECT `+jobColumns+` FROM jobs
 		WHERE status = 'active'
 		AND next_run_at IS NOT NULL
 		AND next_run_at <= ?`,
@@ -152,27 +183,40 @@ func GetDueJobs(db *sql.DB) ([]*job.Job, error) {
 	return jobs, rows.Err()
 }
 
-// UpdateJob saves changes to an existing job record.
+// UpdateJob saves a definition without overwriting the latest completion time.
+// An empty status leaves the current pause/resume state untouched.
 func UpdateJob(db *sql.DB, j *job.Job) error {
-	_, err := db.Exec(`
+	args, err := json.Marshal(j.Args)
+	if err != nil {
+		return err
+	}
+	_, err = db.Exec(`
 		UPDATE jobs SET
 			command          = ?,
 			schedule_raw     = ?,
 			schedule_cron    = ?,
 			max_retries      = ?,
 			timeout_seconds  = ?,
-			status           = ?,
+			status           = COALESCE(NULLIF(?, ''), status),
 			updated_at       = ?,
-			last_run_at      = ?,
-			next_run_at      = ?
+			next_run_at      = ?,
+			next_attempt     = ?,
+			working_dir      = ?,
+			args             = ?
 		WHERE id = ?`,
 		j.Command, j.ScheduleRaw, j.ScheduleCron, j.MaxRetries, j.TimeoutSeconds,
-		j.Status, time.Now(), j.LastRunAt, j.NextRunAt, j.ID,
+		j.Status, time.Now(), j.NextRunAt, max(1, j.NextAttempt), j.WorkingDir, string(args), j.ID,
 	)
 	if err != nil {
 		return fmt.Errorf("could not update job %q: %w", j.Name, err)
 	}
 	return nil
+}
+
+// SetStatus avoids overwriting a run that finished concurrently with pause or resume.
+func SetStatus(db *sql.DB, id int64, status job.Status) error {
+	_, err := db.Exec("UPDATE jobs SET status = ?, updated_at = ? WHERE id = ?", status, time.Now(), id)
+	return err
 }
 
 // DeleteJob removes a job and all its run history.
@@ -206,17 +250,32 @@ func AddRun(db *sql.DB, r *job.Run) (int64, error) {
 
 // UpdateRun saves the result of a completed run.
 func UpdateRun(db *sql.DB, r *job.Run) error {
-	_, err := db.Exec(`
+	return updateRun(db, r)
+}
+
+type executor interface {
+	Exec(query string, args ...any) (sql.Result, error)
+}
+
+func updateRun(db executor, r *job.Run) error {
+	result, err := db.Exec(`
 		UPDATE runs SET
 			finished_at = ?,
 			exit_code   = ?,
 			stdout      = ?,
 			stderr      = ?
-		WHERE id = ?`,
-		r.FinishedAt, r.ExitCode, r.Stdout, r.Stderr, r.ID,
+		WHERE id = ? AND job_id = ? AND finished_at IS NULL`,
+		r.FinishedAt, r.ExitCode, r.Stdout, r.Stderr, r.ID, r.JobID,
 	)
 	if err != nil {
 		return fmt.Errorf("could not update run record: %w", err)
+	}
+	n, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return fmt.Errorf("run %d is no longer open", r.ID)
 	}
 	return nil
 }
@@ -290,7 +349,7 @@ func AttachJobName(runs []*job.Run, name string) []*RunWithName {
 // GetAllRunsWithNames returns recent runs across all jobs with their job names, newest first.
 func GetAllRunsWithNames(db *sql.DB, limit int) ([]*RunWithName, error) {
 	rows, err := db.Query(`
-		SELECT r.id, r.job_id, r.started_at, r.finished_at, r.exit_code, r.stdout, r.stderr, r.attempt,
+		SELECT r.id, r.job_id, r.started_at, r.finished_at, r.exit_code, COALESCE(r.stdout, ''), COALESCE(r.stderr, ''), r.attempt,
 		       j.name
 		FROM runs r
 		JOIN jobs j ON j.id = r.job_id
@@ -324,7 +383,7 @@ func GetAllRunsWithNames(db *sql.DB, limit int) ([]*RunWithName, error) {
 // PruneRuns deletes all run records that started before the given time.
 // Returns the number of rows deleted.
 func PruneRuns(db *sql.DB, before time.Time) (int64, error) {
-	result, err := db.Exec(`DELETE FROM runs WHERE started_at < ?`, before)
+	result, err := db.Exec(`DELETE FROM runs WHERE finished_at IS NOT NULL AND started_at < ?`, before)
 	if err != nil {
 		return 0, fmt.Errorf("could not prune runs: %w", err)
 	}
@@ -358,16 +417,19 @@ type scanner interface {
 // scanJob reads one row from the jobs table into a Job struct.
 func scanJob(s scanner) (*job.Job, error) {
 	var j job.Job
-	var status string
+	var status, args string
 	err := s.Scan(
 		&j.ID, &j.Name, &j.Command,
 		&j.ScheduleRaw, &j.ScheduleCron,
 		&j.MaxRetries, &j.TimeoutSeconds, &status,
 		&j.CreatedAt, &j.UpdatedAt,
-		&j.LastRunAt, &j.NextRunAt,
+		&j.LastRunAt, &j.NextRunAt, &j.NextAttempt, &j.WorkingDir, &args,
 	)
 	if err != nil {
 		return nil, err
+	}
+	if err := json.Unmarshal([]byte(args), &j.Args); err != nil {
+		return nil, fmt.Errorf("invalid arguments for %q: %w", j.Name, err)
 	}
 	j.Status = job.Status(status)
 	return &j, nil
@@ -395,4 +457,28 @@ func scanRun(s scanner) (*job.Run, error) {
 		r.Stderr = *stderr
 	}
 	return &r, nil
+}
+
+// LastOutcomes returns the latest success, failure and run without an exit
+// code, newest first. Only fetch the tail of each log for the CLI summary.
+func LastOutcomes(db *sql.DB, jobID int64) ([]*job.Run, error) {
+	rows, err := db.Query(`
+		SELECT id, job_id, started_at, finished_at, exit_code,
+		       substr(stdout, -500), substr(stderr, -500), attempt
+		FROM runs WHERE id IN (
+			SELECT max(id) FROM runs WHERE job_id = ? GROUP BY exit_code = 0
+		) ORDER BY id DESC`, jobID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var runs []*job.Run
+	for rows.Next() {
+		r, err := scanRun(rows)
+		if err != nil {
+			return nil, err
+		}
+		runs = append(runs, r)
+	}
+	return runs, rows.Err()
 }

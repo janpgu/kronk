@@ -2,6 +2,7 @@ package worker
 
 import (
 	"database/sql"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
@@ -12,12 +13,12 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-// openTestDB creates an in-memory SQLite database for testing.
+// openTestDB creates a temporary SQLite database for testing.
 func openTestDB(t *testing.T) *sql.DB {
 	t.Helper()
-	database, err := db.Open(":memory:")
+	database, err := db.Open(filepath.Join(t.TempDir(), "jobs.db"))
 	if err != nil {
-		t.Fatalf("Open(':memory:') unexpected error: %v", err)
+		t.Fatalf("Open() unexpected error: %v", err)
 	}
 	if err := db.Migrate(database); err != nil {
 		t.Fatalf("Migrate() unexpected error: %v", err)
@@ -99,8 +100,8 @@ func TestExecute_Failure_NoRetries(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetJob() unexpected error: %v", err)
 	}
-	if got.Status != job.StatusFailed {
-		t.Errorf("Execute() status = %q, want %q", got.Status, job.StatusFailed)
+	if got.Status != job.StatusActive || got.NextRunAt == nil || got.LastRunAt == nil || !got.NextRunAt.After(*got.LastRunAt) {
+		t.Errorf("failed occurrence must keep the next scheduled run: %+v", got)
 	}
 
 	runs, err := db.GetRunsForJob(database, j.ID, 1)
@@ -148,8 +149,8 @@ func TestExecute_ConcurrencyGuard(t *testing.T) {
 		t.Fatalf("AddRun() unexpected error: %v", err)
 	}
 
-	if err := Execute(database, j, false); err != nil {
-		t.Fatalf("Execute() unexpected error: %v", err)
+	if err := Execute(database, j, false); err == nil || !strings.Contains(err.Error(), "--recover") {
+		t.Fatalf("want explicit recovery instructions for a legacy run, got %v", err)
 	}
 
 	// Only the original open run should exist — Execute should have skipped.
@@ -159,6 +160,13 @@ func TestExecute_ConcurrencyGuard(t *testing.T) {
 	}
 	if len(runs) != 1 {
 		t.Errorf("Execute() created %d runs, want 1 (concurrency guard should skip)", len(runs))
+	}
+	if err := Trigger(database, j, true); err != nil {
+		t.Fatal(err)
+	}
+	runs, err = db.GetRunsForJob(database, j.ID, 10)
+	if err != nil || len(runs) != 2 || !runs[0].Succeeded() || runs[1].FinishedAt == nil || runs[1].ExitCode != nil {
+		t.Fatalf("legacy recovery: %+v, %v", runs, err)
 	}
 }
 
@@ -210,5 +218,34 @@ func TestExecute_StdoutCaptured(t *testing.T) {
 	}
 	if runs[0].Stdout == "" {
 		t.Error("run Stdout is empty, want captured output")
+	}
+}
+
+func TestConcurrentTicksClaimDueOccurrenceOnce(t *testing.T) {
+	database := openTestDB(t)
+	j := sampleJob("once", "echo once")
+	j.ScheduleRaw, j.ScheduleCron = "every hour", "@every 1h"
+	addJob(t, database, j)
+	start := make(chan struct{})
+	results := make(chan error, 12)
+	for range cap(results) {
+		go func() {
+			<-start
+			results <- Execute(database, j, false)
+		}()
+	}
+	close(start)
+	for range cap(results) {
+		if err := <-results; err != nil {
+			t.Error(err)
+		}
+	}
+	// A second tick may have selected the same job before the first finished.
+	if err := Execute(database, j, false); err != nil {
+		t.Fatal(err)
+	}
+	runs, err := db.GetRunsForJob(database, j.ID, 10)
+	if err != nil || len(runs) != 1 || !runs[0].Succeeded() {
+		t.Fatalf("expected one successful occurrence, got %+v (%v)", runs, err)
 	}
 }

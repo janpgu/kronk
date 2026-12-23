@@ -153,7 +153,10 @@ func Parse(raw string) (string, error) {
 	}
 
 	// Fall through: try treating it as a raw cron expression.
-	if _, err := cron.ParseStandard(s); err == nil {
+	if schedule, err := cron.ParseStandard(s); err == nil {
+		if _, err := nextOccurrence(schedule, s, time.Now()); err != nil {
+			return "", err
+		}
 		return s, nil
 	}
 
@@ -170,7 +173,15 @@ func NextRun(cronExpr string, from time.Time) (time.Time, error) {
 	if err != nil {
 		return time.Time{}, fmt.Errorf("invalid cron expression %q: %w", cronExpr, err)
 	}
-	return schedule.Next(from), nil
+	return nextOccurrence(schedule, cronExpr, from)
+}
+
+func nextOccurrence(schedule cron.Schedule, expr string, from time.Time) (time.Time, error) {
+	next := schedule.Next(from)
+	if next.IsZero() {
+		return time.Time{}, fmt.Errorf("cron expression %q has no future occurrence within five years", expr)
+	}
+	return next, nil
 }
 
 // parseDayAtTime handles "every <weekday> at <time>" patterns.

@@ -6,6 +6,7 @@ import (
 	"os"
 
 	"github.com/janpgu/kronk/internal/db"
+	"github.com/janpgu/kronk/internal/job"
 	"github.com/spf13/cobra"
 )
 
@@ -24,11 +25,14 @@ func init() {
 
 // exportedJob is the JSON shape shared by export and import.
 type exportedJob struct {
-	Name     string `json:"name"`
-	Command  string `json:"command"`
-	Schedule string `json:"schedule"`
-	Retries  int    `json:"retries"`
-	Timeout  int    `json:"timeout"`
+	Name       string     `json:"name"`
+	Status     job.Status `json:"status,omitempty"`
+	WorkingDir string     `json:"working_dir,omitempty"`
+	Args       []string   `json:"args,omitzero"`
+	Command    string     `json:"command"`
+	Schedule   string     `json:"schedule"`
+	Retries    int        `json:"retries"`
+	Timeout    int        `json:"timeout"`
 }
 
 func runExport(cmd *cobra.Command, args []string) error {
@@ -46,11 +50,14 @@ func runExport(cmd *cobra.Command, args []string) error {
 	exported := make([]exportedJob, len(jobs))
 	for i, j := range jobs {
 		exported[i] = exportedJob{
-			Name:     j.Name,
-			Command:  j.Command,
-			Schedule: j.ScheduleRaw,
-			Retries:  j.MaxRetries,
-			Timeout:  j.TimeoutSeconds,
+			Name:       j.Name,
+			Status:     j.Status,
+			WorkingDir: j.WorkingDir,
+			Command:    j.Command,
+			Args:       j.Args,
+			Schedule:   j.ScheduleRaw,
+			Retries:    j.MaxRetries,
+			Timeout:    j.TimeoutSeconds,
 		}
 	}
 

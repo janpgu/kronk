@@ -63,21 +63,23 @@ func runHistory(cmd *cobra.Command, args []string) error {
 		return nil
 	}
 
-	headers := []string{"Job", "Started", "Duration", "Exit", "Output"}
-	widths := []int{18, 20, 10, 6, 38}
+	headers := []string{"Job", "Started", "Duration", "Attempt", "Exit", "Output"}
+	widths := []int{18, 20, 10, 7, 11, 38}
 
 	rows := make([][]string, len(runs))
 	for i, r := range runs {
 		started := r.StartedAt.Format("2 Jan 15:04:05")
 
 		duration := "—"
-		if r.FinishedAt != nil {
+		if r.FinishedAt != nil && r.ExitCode != nil {
 			duration = r.FinishedAt.Sub(r.StartedAt).Round(1e6).String()
 		}
 
-		exitCode := "—"
+		exitCode := "unfinished"
 		if r.ExitCode != nil {
 			exitCode = fmt.Sprintf("%d", *r.ExitCode)
+		} else if r.FinishedAt != nil {
+			exitCode = "interrupted"
 		}
 
 		// Show stdout if present, fall back to stderr.
@@ -90,8 +92,9 @@ func runHistory(cmd *cobra.Command, args []string) error {
 			r.JobName,
 			started,
 			duration,
+			fmt.Sprint(r.Attempt),
 			exitCode,
-			ui.Truncate(output, 40),
+			output,
 		}
 	}
 

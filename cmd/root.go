@@ -23,10 +23,14 @@ var rootCmd = &cobra.Command{
 	Short:         "Pull the lever.",
 	SilenceUsage:  true,
 	SilenceErrors: true,
-	Long: `kronk — a zero-infrastructure job queue and scheduler.
+	Long: `kronk — Cron with a memory.
 
-All state lives in a single SQLite file. No Redis, no brokers, no daemons.
-Add a single line to your crontab and kronk handles the rest.`,
+Schedule a command, then see what happened:
+  kronk every night -- python backup.py
+  kronk trigger backup
+  kronk why backup
+
+Run kronk setup to register the system scheduler. Jobs and history live in SQLite.`,
 }
 
 // Execute is the entry point called by main.go.

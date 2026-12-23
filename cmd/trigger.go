@@ -16,7 +16,10 @@ var triggerCmd = &cobra.Command{
 	RunE:  runTrigger,
 }
 
+var recoverLegacy bool
+
 func init() {
+	triggerCmd.Flags().BoolVar(&recoverLegacy, "recover", false, "close an unfinished pre-upgrade run after verifying it has stopped")
 	rootCmd.AddCommand(triggerCmd)
 }
 
@@ -36,7 +39,7 @@ func runTrigger(cmd *cobra.Command, args []string) error {
 
 	fmt.Printf("Triggering %s...\n", ui.BoldStyle.Render(name))
 
-	if err := worker.Execute(database, j, true); err != nil {
+	if err := worker.Trigger(database, j, recoverLegacy); err != nil {
 		return err
 	}
 

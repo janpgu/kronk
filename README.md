@@ -3,20 +3,67 @@
   <img src="logo.svg" alt="kronk" width="420">
 </picture>
 
-**Pull the lever.**
+# Cron with a memory
+
+Schedule your own commands. Come back tomorrow and ask what happened.
+
+For example, if your backup script is called `backup.py`, schedule it for 2am each night and check its history with `why`.
+
+```sh
+kronk every night -- python backup.py
+kronk why backup
+```
+
+Kronk is one Go binary with a SQLite database. Cron or Windows Task Scheduler wakes it up every minute. Kronk runs what's due, saves the output and exit code, then exits.
+
+## Try a success and a failure
+
+This demo uses Python 3 and a POSIX shell. It runs in a temporary directory with its own database. You can try it without registering a scheduler.
+
+```sh
+(
+  set -e
+  demo=$(mktemp -d)
+  cd "$demo"
+  export KRONK_DB="$PWD/demo.db"
+  cat > backup.py <<'PYTHON'
+from pathlib import Path
+from shutil import copyfile
+
+if not Path("data.txt").is_file():
+    raise SystemExit("data.txt is missing")
+copyfile("data.txt", "backup.txt")
+print("Backup complete")
+PYTHON
+
+  echo "Pull the lever." > data.txt
+  kronk every night -- python3 backup.py
+  kronk trigger backup
+
+  mv data.txt data.old
+  kronk trigger backup
+  kronk why backup
+)
+```
+
+Example output from `why` follows. Times will vary.
+
+```text
+backup (active)
+Last success: 2026-12-23 22:27:06 CET (exit 0, attempt 1)
+Last failure: 2026-12-23 22:27:06 CET (exit 1, attempt 1)
+stderr: "data.txt is missing"
+Next run: 2026-12-24 02:00:00 CET
+```
+
+Wrong lever. The failure stays in history and the job is still scheduled for 2am.
 
 <img src="https://media1.tenor.com/m/mcS-PaTlDawAAAAd/pull-the-lever-wrong-lever.gif" width="360">
 
 [![CI](https://github.com/janpgu/kronk/actions/workflows/ci.yml/badge.svg)](https://github.com/janpgu/kronk/actions/workflows/ci.yml)
-![Go](https://img.shields.io/badge/go-1.22+-00ADD8?style=flat&logo=go&logoColor=white)
+![Go](https://img.shields.io/badge/go-1.25+-00ADD8?style=flat&logo=go&logoColor=white)
 ![License](https://img.shields.io/badge/license-MIT-green?style=flat)
 ![Platform](https://img.shields.io/badge/platform-windows%20%7C%20macos%20%7C%20linux-lightgrey?style=flat)
-
----
-
-kronk is a job scheduler that runs on a single SQLite file. No Redis, no message broker, no always-on daemon. You add one line to crontab and kronk takes it from there: check what's due, run it, record the result, exit. kronk will pull the lever for you. The right one, this time. Probably.
-
-It's for people who need scheduled tasks on a machine they control, like a home server, a VPS, a dev box, and don't want to manage infrastructure to do it. If you've ever added five cron jobs and realized you have no idea which ones ran, what they output, or why one failed three weeks ago, kronk solves that.
 
 ---
 
@@ -35,7 +82,7 @@ scoop bucket add kronk https://github.com/janpgu/scoop-kronk
 scoop install kronk
 ```
 
-Both automatically run `kronk setup` to register the system scheduler — no extra steps needed.
+Both installers run `kronk setup` to register the system scheduler.
 
 **Or build from source:**
 
@@ -45,28 +92,24 @@ go install github.com/janpgu/kronk@latest
 
 Then run `kronk setup` to register with the system scheduler.
 
-Requires Go 1.22+. No C compiler needed as the SQLite driver is pure Go.
+Building from source requires Go 1.25+. The pure Go SQLite driver needs no C compiler.
 
 ---
 
-## Quick start
+## Schedule a job
 
 ```sh
-# Run a Python script every night at 2am
-kronk add "python backup.py" --name backup --schedule "every night"
-
-# Sync something every 5 minutes
-kronk add "python sync.py" --name sync --schedule "every 5 minutes"
-
-# See what's scheduled
+kronk every night -- python backup.py
+kronk every 5 minutes --name sync --retries 2 -- python sync.py --target "Team files"
+kronk add "python report.py | gzip > report.gz" --name report --schedule "every friday"
 kronk status
-
-# See what ran and whether it succeeded
-kronk history
-
-# Run a job right now without waiting for the schedule
-kronk trigger backup
+kronk history --job backup
 ```
+
+- **Use `every` for programs.** Put Kronk flags before `--`. The program receives the arguments after it directly, including spaces and flags. The default name comes from the program or a recognized script such as `backup.py`. Use `--name` to choose another. In `kronk edit`, these commands appear as JSON arrays. To copy a program, duplicate its line, give it a new name, and leave the JSON array intact.
+- **Use `add` for shell commands.** Supply one command string for `sh -c` on Unix or `cmd /C` on Windows. This supports pipelines and redirection.
+- **Run from your project directory when adding a job.** Kronk saves that directory for new jobs created with `add`, `every` or `edit`. Check it with `kronk show backup`. A missing directory causes a recorded failure. Older jobs without a saved directory inherit the directory of the process running Kronk.
+- **Check the scheduler's environment.** Kronk doesn't save a copy of your environment. Use an absolute executable path if your scheduler has a different `PATH`. Keep secrets out of commands, arguments and output since these can be stored in SQLite.
 
 ---
 
@@ -74,17 +117,19 @@ kronk trigger backup
 
 | Command | Description |
 |---|---|
+| `kronk every <schedule> [flags] -- <program> [args...]` | Schedule a program with literal arguments |
 | `kronk add <cmd> --name <n> --schedule <s> [--retries N] [--timeout N]` | Add a new job |
 | `kronk status` | Show all jobs and their next run time |
 | `kronk show <name>` | Show all details for a single job |
 | `kronk pause <name>` | Pause a job without removing it |
 | `kronk resume <name>` | Resume a paused job |
+| `kronk why <name>` | Show the last success, failure and error output |
 | `kronk history [--job <n>] [--limit 20]` | Show recent run history |
-| `kronk tick [--verbose]` | Run all due jobs (called by crontab) |
+| `kronk tick [--verbose]` | Run all due jobs |
 | `kronk run` | Long-running mode: tick every 30 seconds |
 | `kronk trigger <name>` | Run a job immediately |
 | `kronk remove <name>` | Remove a job and its history |
-| `kronk prune [--days N]` | Delete run history older than N days (default 30) |
+| `kronk prune [--days N]` | Delete finished runs older than N days (default 30) |
 | `kronk edit` | Edit all jobs in $EDITOR |
 | `kronk export [--file jobs.json]` | Export all job definitions to JSON |
 | `kronk import <file> [--overwrite]` | Import job definitions from a JSON file |
@@ -98,13 +143,15 @@ kronk trigger backup
 |---|---|
 | `--db <path>` | Use a specific database file |
 
-The database path resolves in this order: `--db` flag → `KRONK_DB` environment variable → platform default (`~/.kronk/kronk.db` on Unix, `%APPDATA%\kronk\kronk.db` on Windows).
+Kronk checks the `--db` flag first, then the `KRONK_DB` environment variable, then the platform default (`~/.kronk/kronk.db` on Unix, `%APPDATA%\kronk\kronk.db` on Windows).
 
 ---
 
 ## Schedules
 
-Natural language or raw cron, both work:
+Use a natural language schedule or a raw cron expression with `--schedule`.
+
+Kronk rejects schedules with no match in the next five years, such as February 31. If a previously saved job has an impossible schedule, the first tick that finds it due reports the error and clears its deadline without running it. Correct the schedule with `kronk edit`.
 
 | Input | Cron |
 |---|---|
@@ -125,13 +172,20 @@ Natural language or raw cron, both work:
 
 ---
 
-## Retries
+## Failures and retries
 
 ```sh
 kronk add "python flaky.py" --name flaky --schedule "every hour" --retries 3
+kronk why flaky
 ```
 
-On failure, kronk retries with exponential backoff: 2s, 4s, 8s after each attempt. After all retries are exhausted the job is marked `failed` and won't run again until you reset it with `kronk edit`.
+Each occurrence starts at attempt 1. With `--retries 3`, failures make up to three more attempts eligible after 2, 4 and 8 seconds respectively. Each retry runs on the first tick after its delay. The default scheduler ticks once a minute, so a two-second delay can mean waiting nearly a minute.
+
+Success or exhausted retries schedule the next regular occurrence. A failed command stays visible in history even while its schedule is `active`. Old jobs marked `failed` stay disabled until you explicitly run `kronk resume <name>`.
+
+`trigger` starts a fresh occurrence immediately and replaces any pending retry on an active schedule. On a paused or previously disabled job it runs just once and leaves the schedule disabled. A command failure is recorded as a run result. The CLI itself can exit successfully after recording a nonzero command exit.
+
+`why` looks through retained history and shows the latest recorded success and failure with start times, exit codes and attempts. It shows up to the last 500 characters of the failure's stderr, falling back to stdout. It reports when no outcome or output is available.
 
 ---
 
@@ -150,7 +204,9 @@ Without `--file`, `export` prints to stdout so you can pipe it:
 kronk export | ssh remote-host kronk import /dev/stdin
 ```
 
-`import` skips jobs that already exist by name. Pass `--overwrite` to update them instead.
+Review commands and absolute `working_dir` paths before importing on another machine. Exports include arguments and schedule status. History, pending retries and environment variables stay out of the export. Older JSON without a directory uses the inherited directory. Use a version that supports `every` on both machines when moving jobs with literal arguments.
+
+`import` skips existing names. Pass `--overwrite` to replace their definitions. Disabled jobs stay disabled until you run `resume`.
 
 ---
 
@@ -166,28 +222,13 @@ kronk add "python long_export.py" --name export --schedule "every night" --timeo
 
 ## How it works
 
-The architecture is a tick model. The OS wakes kronk once per minute; kronk checks the database for jobs whose `next_run_at` has passed, runs them as subprocesses, records stdout/stderr and exit code, updates `next_run_at`, and exits. There is no long-running process maintaining state in memory.
+Each `tick` checks for active jobs whose next run is due. It runs them one at a time and records each result and the next scheduled time together. For a foreground loop that ticks every 30 seconds, use `kronk run`.
 
-This has a few consequences worth understanding:
+Kronk and its child share a per-job OS lock. Concurrent ticks skip a locked job and recheck the schedule after acquiring the lock. Empty `<database>.job-<id>.lock` files beside the database are safe to leave in place. Don't delete them while jobs might be running. Use a local filesystem and keep commands in the foreground. Detached children and programs that close inherited handles can escape this protection.
 
-- **Crash recovery is free.** If the machine reboots mid-run, the next tick will see the job's `finished_at` is null, recognize it as a stale running instance, and skip it. No orphaned workers, no stuck queues.
-- **The scheduler has one-minute resolution by default.** If you need sub-minute jobs, run `kronk run` as a persistent process instead (ticks every 30 seconds).
-- **Jobs are shell commands.** `kronk` runs them with `sh -c` on Unix and `cmd /C` on Windows. Any executable, script, or pipeline works. The job has no knowledge of kronk.
-- **Concurrency is opt-out.** If a job is still running when the next tick fires (e.g. a job that takes 90 seconds on a one-minute schedule), the second tick skips it rather than starting a second instance.
+An open run appears as `unfinished`. If Kronk stops mid-run, the next due tick or trigger that acquires the lock marks the old run `interrupted` and starts a new execution. The original exit code and duration are unknown. An interrupted command may already have done some work, so make jobs safe to repeat.
 
-All state (jobs, run history, stdout, stderr, exit codes) lives in a single SQLite file. You can inspect it directly with any SQLite client, back it up with `cp`, or move it to another machine by copying the file.
-
----
-
-## Comparison
-
-**vs. cron:** cron has no run history, no retry logic, no way to see what a job output last Tuesday. kronk adds those things and keeps the same mental model.
-
-**vs. APScheduler / Celery:** those are libraries for Python applications. You embed them in your code and manage a worker process. kronk is an external tool that runs any command; your scripts don't need to know it exists.
-
-**vs. a hosted scheduler (GitHub Actions cron, AWS EventBridge):** valid choices if you're already in those ecosystems. kronk is for when you just have a machine and want things to run on it.
-
-**Why not just use cron?** Cron is fine. kronk is cron with a history log, retry handling, a status view, and a slightly more forgiving schedule syntax. If you don't need any of that, cron is the right tool.
+Unfinished runs from older versions lack lock information. **Verify that the old command has stopped** before using `kronk trigger --recover <name>` to close the old record and run the job immediately.
 
 ---
 

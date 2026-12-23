@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
 )
 
 // Color palette.
@@ -68,20 +69,17 @@ func RenderTable(headers []string, rows [][]string, widths []int) string {
 		totalWidth += colWidth(i) + 2
 	}
 
-	// buildLine uses fmt.Sprintf for reliable fixed-width layout.
-	// %-*s: left-align in a field of exactly w characters.
-	// Each line is padded to exactly totalWidth characters.
+	// Fit each cell in terminal columns. Byte slicing can split a character
+	// or push later columns out of the table.
 	buildLine := func(cells []string) string {
 		var sb strings.Builder
 		for i, cell := range cells {
-			fmt.Fprintf(&sb, "%-*s  ", colWidth(i), cell)
+			width := colWidth(i)
+			cell = Truncate(cell, width)
+			sb.WriteString(cell)
+			sb.WriteString(strings.Repeat(" ", width-ansi.StringWidth(cell)+2))
 		}
-		line := sb.String()
-		// Pad or trim to exactly totalWidth so borders align.
-		if len(line) < totalWidth {
-			line += strings.Repeat(" ", totalWidth-len(line))
-		}
-		return line[:totalWidth]
+		return sb.String()
 	}
 
 	headerLine := buildLine(headers)
@@ -98,15 +96,13 @@ func RenderTable(headers []string, rows [][]string, widths []int) string {
 	return sb.String()
 }
 
-// Truncate shortens a string to maxLen characters, adding "…" if trimmed.
-func Truncate(s string, maxLen int) string {
-	s = strings.ReplaceAll(s, "\r\n", "\n")
+// Truncate fits plain text on one line without splitting grapheme clusters.
+func Truncate(s string, width int) string {
+	s = ansi.Strip(strings.ToValidUTF8(s, "�"))
 	s = strings.ReplaceAll(s, "\r", "")
 	s = strings.ReplaceAll(s, "\n", " ")
-	if len(s) <= maxLen {
-		return s
-	}
-	return s[:maxLen-1] + "…"
+	s = strings.ReplaceAll(s, "\t", " ")
+	return ansi.Truncate(s, width, "…")
 }
 
 // StatusStyle returns a colored string for a job status value.

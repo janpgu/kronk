@@ -4,6 +4,7 @@ import (
 	"fmt"
 
 	"github.com/janpgu/kronk/internal/db"
+	"github.com/janpgu/kronk/internal/job"
 	"github.com/janpgu/kronk/internal/ui"
 	"github.com/spf13/cobra"
 )
@@ -37,7 +38,12 @@ func runShow(cmd *cobra.Command, args []string) error {
 
 	fmt.Println()
 	fmt.Printf("  %s  %s\n", label("Name:    "), ui.BoldStyle.Render(j.Name))
-	fmt.Printf("  %s  %s\n", label("Command: "), j.Command)
+	fmt.Printf("  %s  %s\n", label("Command: "), j.CommandLine())
+	dir := j.WorkingDir
+	if dir == "" {
+		dir = "(inherited)"
+	}
+	fmt.Printf("  %s  %s\n", label("Directory:"), dir)
 	fmt.Printf("  %s  %s\n", label("Schedule:"), j.ScheduleRaw)
 	fmt.Printf("  %s  %s\n", label("Cron:    "), j.ScheduleCron)
 	fmt.Printf("  %s  %s\n", label("Status:  "), ui.StatusStyle(string(j.Status)))
@@ -49,7 +55,7 @@ func runShow(cmd *cobra.Command, args []string) error {
 		fmt.Printf("  %s  %s\n", label("Timeout: "), ui.MutedStyle.Render("none"))
 	}
 
-	if j.NextRunAt != nil {
+	if j.NextRunAt != nil && j.Status == job.StatusActive {
 		fmt.Printf("  %s  %s\n", label("Next Run:"), j.NextRunAt.Format("Mon 2 Jan 15:04"))
 	} else {
 		fmt.Printf("  %s  %s\n", label("Next Run:"), ui.MutedStyle.Render("—"))

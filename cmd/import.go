@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/janpgu/kronk/internal/db"
@@ -46,6 +47,14 @@ func runImport(cmd *cobra.Command, args []string) error {
 	// Validate all schedules upfront before touching the database.
 	cronExprs := make(map[string]string, len(incoming))
 	for _, e := range incoming {
+		switch e.Status {
+		case "", job.StatusActive, job.StatusPaused, job.StatusFailed:
+		default:
+			return fmt.Errorf("invalid status for %q: %q", e.Name, e.Status)
+		}
+		if e.WorkingDir != "" && !filepath.IsAbs(e.WorkingDir) {
+			return fmt.Errorf("working directory for %q must be an absolute path", e.Name)
+		}
 		cronExpr, err := scheduler.Parse(e.Schedule)
 		if err != nil {
 			return fmt.Errorf("invalid schedule for job %q: %w", e.Name, err)
@@ -83,7 +92,14 @@ func runImport(cmd *cobra.Command, args []string) error {
 				skipped++
 				continue
 			}
+			existingJob.Status = "" // Only an explicit disable changes the current status.
+			if e.Status == job.StatusPaused || e.Status == job.StatusFailed {
+				existingJob.Status = e.Status
+			}
+			existingJob.WorkingDir = e.WorkingDir
+			existingJob.NextAttempt = 1
 			existingJob.Command = e.Command
+			existingJob.Args = e.Args
 			existingJob.ScheduleRaw = e.Schedule
 			existingJob.ScheduleCron = cronExpr
 			existingJob.MaxRetries = e.Retries
@@ -97,7 +113,10 @@ func runImport(cmd *cobra.Command, args []string) error {
 		} else {
 			j := &job.Job{
 				Name:           e.Name,
+				Status:         e.Status,
+				WorkingDir:     e.WorkingDir,
 				Command:        e.Command,
+				Args:           e.Args,
 				ScheduleRaw:    e.Schedule,
 				ScheduleCron:   cronExpr,
 				MaxRetries:     e.Retries,
