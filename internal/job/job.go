@@ -1,7 +1,10 @@
 // Package job defines the core data types for kronk.
 package job
 
-import "time"
+import (
+	"encoding/json"
+	"time"
+)
 
 // Config holds runtime configuration passed through all commands.
 // It is populated in the root command's PersistentPreRunE and threaded
@@ -24,8 +27,9 @@ type Job struct {
 	ID             int64
 	Name           string
 	Command        string
-	ScheduleRaw    string // human-readable input, e.g. "every night"
-	ScheduleCron   string // resolved cron expression, e.g. "0 2 * * *"
+	Args           []string // nil for shell commands, otherwise literal arguments
+	ScheduleRaw    string   // human-readable input, e.g. "every night"
+	ScheduleCron   string   // resolved cron expression, e.g. "0 2 * * *"
 	MaxRetries     int
 	NextAttempt    int    // 1 unless a retry is scheduled
 	WorkingDir     string // empty for legacy jobs
@@ -35,6 +39,15 @@ type Job struct {
 	UpdatedAt      time.Time
 	LastRunAt      *time.Time // nil if never run
 	NextRunAt      *time.Time // nil if not scheduled
+}
+
+// CommandLine keeps literal arguments unambiguous in show and edit.
+func (j *Job) CommandLine() string {
+	if j.Args == nil {
+		return j.Command
+	}
+	line, _ := json.Marshal(append([]string{j.Command}, j.Args...))
+	return string(line)
 }
 
 // Run represents a single execution of a job, stored in the runs table.

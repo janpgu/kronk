@@ -98,6 +98,7 @@ func runImport(cmd *cobra.Command, args []string) error {
 			existingJob.WorkingDir = e.WorkingDir
 			existingJob.NextAttempt = 1
 			existingJob.Command = e.Command
+			existingJob.Args = e.Args
 			existingJob.ScheduleRaw = e.Schedule
 			existingJob.ScheduleCron = cronExpr
 			existingJob.MaxRetries = e.Retries
@@ -114,6 +115,7 @@ func runImport(cmd *cobra.Command, args []string) error {
 				Status:         e.Status,
 				WorkingDir:     e.WorkingDir,
 				Command:        e.Command,
+				Args:           e.Args,
 				ScheduleRaw:    e.Schedule,
 				ScheduleCron:   cronExpr,
 				MaxRetries:     e.Retries,

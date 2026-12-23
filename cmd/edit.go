@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"bufio"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -53,10 +54,11 @@ func runEdit(cmd *cobra.Command, args []string) error {
 	fmt.Fprintln(tmpFile, "# - Add new lines to create jobs")
 	fmt.Fprintln(tmpFile, "# - Delete lines to remove jobs (you will be prompted)")
 	fmt.Fprintln(tmpFile, "# - Lines starting with # are ignored")
+	fmt.Fprintln(tmpFile, "# - Keep commands created with every as JSON arrays of strings")
 	fmt.Fprintln(tmpFile, "# - timeout is in seconds, 0 means no timeout")
 	fmt.Fprintln(tmpFile)
 	for _, j := range jobs {
-		fmt.Fprintf(tmpFile, "%s | %s | %d | %d | %s\n", j.Name, j.ScheduleRaw, j.MaxRetries, j.TimeoutSeconds, j.Command)
+		fmt.Fprintf(tmpFile, "%s | %s | %d | %d | %s\n", j.Name, j.ScheduleRaw, j.MaxRetries, j.TimeoutSeconds, j.CommandLine())
 	}
 	tmpFile.Close()
 
@@ -112,9 +114,20 @@ func runEdit(cmd *cobra.Command, args []string) error {
 	var toRemove []string
 
 	for _, e := range edited {
-		if _, exists := existing[e.name]; !exists {
+		if current, exists := existing[e.name]; !exists {
 			toAdd = append(toAdd, e)
 		} else {
+			if current.ScheduleRaw == e.scheduleRaw && current.MaxRetries == e.retries &&
+				current.TimeoutSeconds == e.timeout && current.CommandLine() == e.command {
+				continue
+			}
+			if current.Args != nil {
+				var argv []string
+				if err := json.Unmarshal([]byte(e.command), &argv); err != nil || len(argv) == 0 || argv[0] == "" {
+					return fmt.Errorf("job %q requires a JSON array with an executable and its arguments", e.name)
+				}
+				e.command, e.args = argv[0], argv[1:]
+			}
 			toUpdate = append(toUpdate, e)
 		}
 	}
@@ -190,7 +203,7 @@ func runEdit(cmd *cobra.Command, args []string) error {
 		if err != nil {
 			return err
 		}
-		j.Command = e.command
+		j.Command, j.Args = e.command, e.args
 		j.ScheduleRaw = e.scheduleRaw
 		j.ScheduleCron = cronExpr
 		j.MaxRetries = e.retries
@@ -219,6 +232,7 @@ type editedJob struct {
 	retries     int
 	timeout     int
 	command     string
+	args        []string
 }
 
 // parseEditFile reads the temp file and returns the parsed jobs.
@@ -262,7 +276,7 @@ func parseEditFile(path string) ([]editedJob, error) {
 			return nil, fmt.Errorf("line %d: timeout must be a number, got %q", lineNum, timeoutStr)
 		}
 
-		jobs = append(jobs, editedJob{name, scheduleRaw, retries, timeout, command})
+		jobs = append(jobs, editedJob{name: name, scheduleRaw: scheduleRaw, retries: retries, timeout: timeout, command: command})
 	}
 	return jobs, scanner.Err()
 }

@@ -39,10 +39,15 @@ func init() {
 }
 
 func runAdd(cmd *cobra.Command, args []string) error {
-	command := args[0]
+	return scheduleJob(&job.Job{
+		Name: addName, Command: args[0], ScheduleRaw: addSchedule,
+		MaxRetries: addRetries, TimeoutSeconds: addTimeout,
+	})
+}
 
+func scheduleJob(j *job.Job) error {
 	// Parse and validate the schedule.
-	cronExpr, err := scheduler.Parse(addSchedule)
+	cronExpr, err := scheduler.Parse(j.ScheduleRaw)
 	if err != nil {
 		return err
 	}
@@ -63,24 +68,17 @@ func runAdd(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return fmt.Errorf("could not determine working directory: %w", err)
 	}
-	j := &job.Job{
-		WorkingDir:     dir,
-		Name:           addName,
-		Command:        command,
-		ScheduleRaw:    addSchedule,
-		ScheduleCron:   cronExpr,
-		MaxRetries:     addRetries,
-		TimeoutSeconds: addTimeout,
-		NextRunAt:      &nextRun,
-	}
+	j.WorkingDir = dir
+	j.ScheduleCron = cronExpr
+	j.NextRunAt = &nextRun
 
 	if _, err := db.AddJob(database, j); err != nil {
 		return err
 	}
 
 	// Print confirmation.
-	fmt.Printf("Job added:  %s\n", ui.BoldStyle.Render(addName))
-	fmt.Printf("Schedule:   %q %s %s\n", addSchedule, ui.MutedStyle.Render(ui.Arrow), ui.MutedStyle.Render(cronExpr))
+	fmt.Printf("Job added:  %s\n", ui.BoldStyle.Render(j.Name))
+	fmt.Printf("Schedule:   %q %s %s\n", j.ScheduleRaw, ui.MutedStyle.Render(ui.Arrow), ui.MutedStyle.Render(cronExpr))
 	fmt.Printf("Next run:   %s\n", nextRun.Format("Mon 2 Jan 2006 at 15:04"))
 
 	return nil

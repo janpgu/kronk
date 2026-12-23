@@ -59,7 +59,7 @@ func execute(database *sql.DB, candidate *job.Job, verbose bool, opts db.RunOpti
 		return nil
 	}
 	if verbose {
-		fmt.Printf("running %q (attempt %d): %s\n", j.Name, run.Attempt, j.Command)
+		fmt.Printf("running %q (attempt %d): %s\n", j.Name, run.Attempt, j.CommandLine())
 	}
 	stdout, stderr, code := runCommand(j, lock)
 	now := time.Now()
@@ -93,8 +93,8 @@ func execute(database *sql.DB, candidate *job.Job, verbose bool, opts db.RunOpti
 	return nil
 }
 
-// runCommand executes a shell command and returns stdout, stderr, and exit code.
-// Uses "sh -c" on Unix and "cmd /C" on Windows.
+// runCommand executes a job and returns stdout, stderr, and exit code.
+// Shell commands use "sh -c" on Unix and "cmd /C" on Windows.
 // If timeoutSeconds > 0, the process is killed after that many seconds.
 func runCommand(j *job.Job, lock *os.File) (stdout, stderr string, exitCode int) {
 	var stdoutBuf, stderrBuf bytes.Buffer
@@ -108,7 +108,9 @@ func runCommand(j *job.Job, lock *os.File) (stdout, stderr string, exitCode int)
 	}
 
 	var cmd *exec.Cmd
-	if runtime.GOOS == "windows" {
+	if j.Args != nil {
+		cmd = exec.CommandContext(ctx, command, j.Args...)
+	} else if runtime.GOOS == "windows" {
 		cmd = exec.CommandContext(ctx, "cmd", "/C", command)
 	} else {
 		cmd = exec.CommandContext(ctx, "sh", "-c", command)

@@ -38,7 +38,7 @@ func runShow(cmd *cobra.Command, args []string) error {
 
 	fmt.Println()
 	fmt.Printf("  %s  %s\n", label("Name:    "), ui.BoldStyle.Render(j.Name))
-	fmt.Printf("  %s  %s\n", label("Command: "), j.Command)
+	fmt.Printf("  %s  %s\n", label("Command: "), j.CommandLine())
 	dir := j.WorkingDir
 	if dir == "" {
 		dir = "(inherited)"

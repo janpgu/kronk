@@ -28,6 +28,7 @@ type exportedJob struct {
 	Name       string     `json:"name"`
 	Status     job.Status `json:"status,omitempty"`
 	WorkingDir string     `json:"working_dir,omitempty"`
+	Args       []string   `json:"args,omitzero"`
 	Command    string     `json:"command"`
 	Schedule   string     `json:"schedule"`
 	Retries    int        `json:"retries"`
@@ -53,6 +54,7 @@ func runExport(cmd *cobra.Command, args []string) error {
 			Status:     j.Status,
 			WorkingDir: j.WorkingDir,
 			Command:    j.Command,
+			Args:       j.Args,
 			Schedule:   j.ScheduleRaw,
 			Retries:    j.MaxRetries,
 			Timeout:    j.TimeoutSeconds,

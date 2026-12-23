@@ -3,6 +3,7 @@ package db
 
 import (
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -62,7 +63,8 @@ func Migrate(db *sql.DB) error {
 			last_run_at      DATETIME,
 			next_run_at      DATETIME,
 			next_attempt     INTEGER NOT NULL DEFAULT 1,
-			working_dir      TEXT NOT NULL DEFAULT ''
+			working_dir      TEXT NOT NULL DEFAULT '',
+			args             TEXT NOT NULL DEFAULT 'null'
 		);
 
 		CREATE TABLE IF NOT EXISTS runs (
@@ -87,6 +89,7 @@ func Migrate(db *sql.DB) error {
 		"ALTER TABLE jobs ADD COLUMN timeout_seconds INTEGER DEFAULT 0",
 		"ALTER TABLE jobs ADD COLUMN next_attempt INTEGER NOT NULL DEFAULT 1",
 		"ALTER TABLE jobs ADD COLUMN working_dir TEXT NOT NULL DEFAULT ''",
+		"ALTER TABLE jobs ADD COLUMN args TEXT NOT NULL DEFAULT 'null'",
 		"ALTER TABLE runs ADD COLUMN guarded INTEGER NOT NULL DEFAULT 0",
 	} {
 		if _, err := db.Exec(stmt); err != nil && !strings.Contains(err.Error(), "duplicate column name") {
@@ -104,10 +107,14 @@ func AddJob(db *sql.DB, j *job.Job) (int64, error) {
 	if status == "" {
 		status = job.StatusActive
 	}
+	args, err := json.Marshal(j.Args)
+	if err != nil {
+		return 0, err
+	}
 	result, err := db.Exec(`
-		INSERT INTO jobs (name, command, schedule_raw, schedule_cron, max_retries, timeout_seconds, status, created_at, updated_at, next_run_at, working_dir)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		j.Name, j.Command, j.ScheduleRaw, j.ScheduleCron, j.MaxRetries, j.TimeoutSeconds, status, now, now, j.NextRunAt, j.WorkingDir,
+		INSERT INTO jobs (name, command, schedule_raw, schedule_cron, max_retries, timeout_seconds, status, created_at, updated_at, next_run_at, working_dir, args)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		j.Name, j.Command, j.ScheduleRaw, j.ScheduleCron, j.MaxRetries, j.TimeoutSeconds, status, now, now, j.NextRunAt, j.WorkingDir, string(args),
 	)
 	if err != nil {
 		return 0, fmt.Errorf("could not add job %q: %w", j.Name, err)
@@ -117,7 +124,7 @@ func AddJob(db *sql.DB, j *job.Job) (int64, error) {
 
 // Older databases may have timeout_seconds appended after next_run_at.
 const jobColumns = `id, name, command, schedule_raw, schedule_cron, max_retries, timeout_seconds,
-	status, created_at, updated_at, last_run_at, next_run_at, next_attempt, working_dir`
+	status, created_at, updated_at, last_run_at, next_run_at, next_attempt, working_dir, args`
 
 // GetJob retrieves a single job by name. Returns an error if not found.
 func GetJob(db *sql.DB, name string) (*job.Job, error) {
@@ -178,7 +185,11 @@ func GetDueJobs(db *sql.DB) ([]*job.Job, error) {
 
 // UpdateJob saves changes to an existing job record.
 func UpdateJob(db *sql.DB, j *job.Job) error {
-	_, err := db.Exec(`
+	args, err := json.Marshal(j.Args)
+	if err != nil {
+		return err
+	}
+	_, err = db.Exec(`
 		UPDATE jobs SET
 			command          = ?,
 			schedule_raw     = ?,
@@ -190,10 +201,11 @@ func UpdateJob(db *sql.DB, j *job.Job) error {
 			last_run_at      = ?,
 			next_run_at      = ?,
 			next_attempt     = ?,
-			working_dir      = ?
+			working_dir      = ?,
+			args             = ?
 		WHERE id = ?`,
 		j.Command, j.ScheduleRaw, j.ScheduleCron, j.MaxRetries, j.TimeoutSeconds,
-		j.Status, time.Now(), j.LastRunAt, j.NextRunAt, max(1, j.NextAttempt), j.WorkingDir, j.ID,
+		j.Status, time.Now(), j.LastRunAt, j.NextRunAt, max(1, j.NextAttempt), j.WorkingDir, string(args), j.ID,
 	)
 	if err != nil {
 		return fmt.Errorf("could not update job %q: %w", j.Name, err)
@@ -405,16 +417,19 @@ type scanner interface {
 // scanJob reads one row from the jobs table into a Job struct.
 func scanJob(s scanner) (*job.Job, error) {
 	var j job.Job
-	var status string
+	var status, args string
 	err := s.Scan(
 		&j.ID, &j.Name, &j.Command,
 		&j.ScheduleRaw, &j.ScheduleCron,
 		&j.MaxRetries, &j.TimeoutSeconds, &status,
 		&j.CreatedAt, &j.UpdatedAt,
-		&j.LastRunAt, &j.NextRunAt, &j.NextAttempt, &j.WorkingDir,
+		&j.LastRunAt, &j.NextRunAt, &j.NextAttempt, &j.WorkingDir, &args,
 	)
 	if err != nil {
 		return nil, err
+	}
+	if err := json.Unmarshal([]byte(args), &j.Args); err != nil {
+		return nil, fmt.Errorf("invalid arguments for %q: %w", j.Name, err)
 	}
 	j.Status = job.Status(status)
 	return &j, nil

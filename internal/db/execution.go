@@ -2,12 +2,14 @@ package db
 
 import (
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"time"
 
 	"github.com/janpgu/kronk/internal/job"
 )
 
+// RunOptions describes how the worker acquired this occurrence.
 type RunOptions struct {
 	Manual        bool
 	RecoverLegacy bool
@@ -75,8 +77,14 @@ func FinishRun(database *sql.DB, j *job.Job, r *job.Run, next time.Time, attempt
 		return err
 	}
 	if j.Status == job.StatusActive {
+		args, err := json.Marshal(j.Args)
+		if err != nil {
+			return err
+		}
 		_, err = tx.Exec(`UPDATE jobs SET next_run_at = ?, next_attempt = ?
-			WHERE id = ? AND schedule_cron = ? AND command = ?`, next, attempt, j.ID, j.ScheduleCron, j.Command)
+			WHERE id = ? AND schedule_cron = ? AND command = ? AND args = ?
+			AND working_dir = ? AND max_retries = ? AND timeout_seconds = ?`,
+			next, attempt, j.ID, j.ScheduleCron, j.Command, string(args), j.WorkingDir, j.MaxRetries, j.TimeoutSeconds)
 		if err != nil {
 			return err
 		}
