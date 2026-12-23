@@ -257,3 +257,27 @@ func TestExportImportPreservesDirectoryAndPause(t *testing.T) {
 		t.Fatalf("imported job: %+v, %v", got, err)
 	}
 }
+
+func TestLegacyImpossibleSchedule(t *testing.T) {
+	setupTestDB(t)
+	database := testConnection(t)
+	j := addTestJob(t, "impossible", "exit 1", "0 0 31 2 *", "0 0 31 2 *")
+	if _, err := database.Exec("UPDATE jobs SET next_run_at = ?", time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	addTestJob(t, "valid", "echo ok", "every hour", "@every 1h")
+	if err := runTickLogic(false); err == nil || !strings.Contains(err.Error(), "no future") {
+		t.Fatalf("want invalid schedule error, got %v", err)
+	}
+	if err := runTickLogic(false); err != nil {
+		t.Fatal(err)
+	}
+	got, err := db.GetJob(database, j.Name)
+	if err != nil || got.NextRunAt != nil {
+		t.Fatalf("invalid deadline still set: %+v, %v", got, err)
+	}
+	runs, err := db.GetAllRuns(database, 10)
+	if err != nil || len(runs) != 1 || runs[0].JobID == j.ID || !runs[0].Succeeded() {
+		t.Fatalf("only the valid job should have run: %v, %v", runs, err)
+	}
+}

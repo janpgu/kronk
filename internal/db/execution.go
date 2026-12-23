@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/janpgu/kronk/internal/job"
+	"github.com/janpgu/kronk/internal/scheduler"
 )
 
 // RunOptions describes how the worker acquired this occurrence.
@@ -37,6 +38,18 @@ func StartRun(database *sql.DB, id int64, opts RunOptions) (*job.Job, *job.Run, 
 	}
 	if !opts.Manual && (j.Status != job.StatusActive || j.NextRunAt == nil || j.NextRunAt.After(now)) {
 		return nil, nil, tx.Commit()
+	}
+
+	// Older versions stored the zero time when cron could not find a match.
+	// Clear the invalid deadline once, before the command can run.
+	if _, scheduleErr := scheduler.NextRun(j.ScheduleCron, now); scheduleErr != nil {
+		if _, err := tx.Exec("UPDATE jobs SET next_run_at = NULL, next_attempt = 1 WHERE id = ?", id); err != nil {
+			return nil, nil, err
+		}
+		if err := tx.Commit(); err != nil {
+			return nil, nil, err
+		}
+		return nil, nil, scheduleErr
 	}
 
 	attempt := j.NextAttempt
@@ -81,10 +94,15 @@ func FinishRun(database *sql.DB, j *job.Job, r *job.Run, next time.Time, attempt
 		if err != nil {
 			return err
 		}
+		// Still save the completed run if no later occurrence exists.
+		var deadline *time.Time
+		if !next.IsZero() {
+			deadline = &next
+		}
 		_, err = tx.Exec(`UPDATE jobs SET next_run_at = ?, next_attempt = ?
 			WHERE id = ? AND schedule_cron = ? AND command = ? AND args = ?
 			AND working_dir = ? AND max_retries = ? AND timeout_seconds = ?`,
-			next, attempt, j.ID, j.ScheduleCron, j.Command, string(args), j.WorkingDir, j.MaxRetries, j.TimeoutSeconds)
+			deadline, attempt, j.ID, j.ScheduleCron, j.Command, string(args), j.WorkingDir, j.MaxRetries, j.TimeoutSeconds)
 		if err != nil {
 			return err
 		}

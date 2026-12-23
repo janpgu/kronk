@@ -66,12 +66,9 @@ func execute(database *sql.DB, candidate *job.Job, verbose bool, opts db.RunOpti
 	run.FinishedAt, run.ExitCode = &now, &code
 	run.Stdout, run.Stderr = stdout, stderr
 
-	next, err := scheduler.NextRun(j.ScheduleCron, now)
-	if err != nil {
-		return err
-	}
+	next, scheduleErr := scheduler.NextRun(j.ScheduleCron, now)
 	attempt := 1
-	if code != 0 && run.Attempt <= j.MaxRetries && j.Status == job.StatusActive {
+	if scheduleErr == nil && code != 0 && run.Attempt <= j.MaxRetries && j.Status == job.StatusActive {
 		// Cap the delay before shifting to avoid overflowing time.Duration.
 		delay := time.Second << min(run.Attempt, 33)
 		next = now.Add(delay)
@@ -79,6 +76,9 @@ func execute(database *sql.DB, candidate *job.Job, verbose bool, opts db.RunOpti
 	}
 	if err := db.FinishRun(database, j, run, next, attempt); err != nil {
 		return fmt.Errorf("could not save result for %q: %w", j.Name, err)
+	}
+	if scheduleErr != nil {
+		return scheduleErr
 	}
 	if verbose {
 		if code == 0 {

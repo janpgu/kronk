@@ -152,3 +152,18 @@ func TestNextRun(t *testing.T) {
 		})
 	}
 }
+
+func TestImpossibleSchedule(t *testing.T) {
+	const impossible = "0 0 31 2 *"
+	if _, err := Parse(impossible); err == nil {
+		t.Error("February 31 accepted")
+	}
+	from := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
+	if _, err := NextRun(impossible, from); err == nil {
+		t.Error("impossible schedule returned a next run")
+	}
+	next, err := NextRun("0 0 29 2 *", from)
+	if err != nil || !next.Equal(time.Date(2028, 2, 29, 0, 0, 0, 0, time.UTC)) {
+		t.Fatalf("leap day: %v, %v", next, err)
+	}
+}
