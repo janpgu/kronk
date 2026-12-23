@@ -443,3 +443,27 @@ func scanRun(s scanner) (*job.Run, error) {
 	}
 	return &r, nil
 }
+
+// LastOutcomes returns the latest success, failure and run without an exit
+// code, newest first. Only fetch the tail of each log for the CLI summary.
+func LastOutcomes(db *sql.DB, jobID int64) ([]*job.Run, error) {
+	rows, err := db.Query(`
+		SELECT id, job_id, started_at, finished_at, exit_code,
+		       substr(stdout, -500), substr(stderr, -500), attempt
+		FROM runs WHERE id IN (
+			SELECT max(id) FROM runs WHERE job_id = ? GROUP BY exit_code = 0
+		) ORDER BY id DESC`, jobID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var runs []*job.Run
+	for rows.Next() {
+		r, err := scanRun(rows)
+		if err != nil {
+			return nil, err
+		}
+		runs = append(runs, r)
+	}
+	return runs, rows.Err()
+}
