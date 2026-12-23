@@ -100,7 +100,7 @@ func TestExecute_Failure_NoRetries(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetJob() unexpected error: %v", err)
 	}
-	if got.Status != job.StatusActive || got.NextRunAt == nil || !got.NextRunAt.After(*got.LastRunAt) {
+	if got.Status != job.StatusActive || got.NextRunAt == nil || got.LastRunAt == nil || !got.NextRunAt.After(*got.LastRunAt) {
 		t.Errorf("failed occurrence must keep the next scheduled run: %+v", got)
 	}
 
@@ -223,7 +223,9 @@ func TestExecute_StdoutCaptured(t *testing.T) {
 
 func TestConcurrentTicksClaimDueOccurrenceOnce(t *testing.T) {
 	database := openTestDB(t)
-	j := addJob(t, database, sampleJob("once", "echo once"))
+	j := sampleJob("once", "echo once")
+	j.ScheduleRaw, j.ScheduleCron = "every hour", "@every 1h"
+	addJob(t, database, j)
 	start := make(chan struct{})
 	results := make(chan error, 12)
 	for range cap(results) {

@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -148,7 +149,7 @@ func TestTickUsesSavedDirectory(t *testing.T) {
 		if i == 0 && (!runs[0].Succeeded() || runs[0].Stdout != "project data") {
 			t.Fatalf("wrong working directory: %+v", runs[0])
 		}
-		if i == 1 && (runs[0].Succeeded() || !strings.Contains(runs[0].Stderr, dir)) {
+		if i == 1 && (runs[0].Succeeded() || !strings.Contains(runs[0].Stderr, strconv.Quote(dir))) {
 			t.Fatalf("missing directory: %+v", runs[0])
 		}
 	}
@@ -170,7 +171,7 @@ func TestInterruptedWorker(t *testing.T) {
 	worker := exec.Command(os.Args[0], "-test.run=^TestInterruptedWorker$")
 	worker.Dir = dir
 	worker.Env = append(os.Environ(), "KRONK_TEST_WORKER_DB="+cfg.DBPath)
-	j := addTestJob(t, "backup", "touch ready; while [ ! -f done ]; do sleep 0.05; done", "every minute", "* * * * *")
+	j := addTestJob(t, "backup", `touch ready; i=0; while [ ! -f done ] && [ "$i" -lt 200 ]; do sleep 0.05; i=$((i+1)); done`, "every minute", "* * * * *")
 	if err := worker.Start(); err != nil {
 		t.Fatal(err)
 	}
