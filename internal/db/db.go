@@ -183,7 +183,8 @@ func GetDueJobs(db *sql.DB) ([]*job.Job, error) {
 	return jobs, rows.Err()
 }
 
-// UpdateJob saves changes to an existing job record.
+// UpdateJob saves a definition without overwriting the latest completion time.
+// An empty status leaves the current pause/resume state untouched.
 func UpdateJob(db *sql.DB, j *job.Job) error {
 	args, err := json.Marshal(j.Args)
 	if err != nil {
@@ -196,16 +197,15 @@ func UpdateJob(db *sql.DB, j *job.Job) error {
 			schedule_cron    = ?,
 			max_retries      = ?,
 			timeout_seconds  = ?,
-			status           = ?,
+			status           = COALESCE(NULLIF(?, ''), status),
 			updated_at       = ?,
-			last_run_at      = ?,
 			next_run_at      = ?,
 			next_attempt     = ?,
 			working_dir      = ?,
 			args             = ?
 		WHERE id = ?`,
 		j.Command, j.ScheduleRaw, j.ScheduleCron, j.MaxRetries, j.TimeoutSeconds,
-		j.Status, time.Now(), j.LastRunAt, j.NextRunAt, max(1, j.NextAttempt), j.WorkingDir, string(args), j.ID,
+		j.Status, time.Now(), j.NextRunAt, max(1, j.NextAttempt), j.WorkingDir, string(args), j.ID,
 	)
 	if err != nil {
 		return fmt.Errorf("could not update job %q: %w", j.Name, err)

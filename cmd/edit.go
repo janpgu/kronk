@@ -29,6 +29,10 @@ func init() {
 }
 
 func runEdit(cmd *cobra.Command, args []string) error {
+	return editJobs(openEditor)
+}
+
+func editJobs(edit func(string) error) error {
 	database, err := db.Open(cfg.DBPath)
 	if err != nil {
 		return err
@@ -54,7 +58,7 @@ func runEdit(cmd *cobra.Command, args []string) error {
 	fmt.Fprintln(tmpFile, "# - Add new lines to create jobs")
 	fmt.Fprintln(tmpFile, "# - Delete lines to remove jobs (you will be prompted)")
 	fmt.Fprintln(tmpFile, "# - Lines starting with # are ignored")
-	fmt.Fprintln(tmpFile, "# - Keep commands created with every as JSON arrays of strings")
+	fmt.Fprintln(tmpFile, `# - Keep copied programs in the same format, e.g. ["python","backup.py"]`)
 	fmt.Fprintln(tmpFile, "# - timeout is in seconds, 0 means no timeout")
 	fmt.Fprintln(tmpFile)
 	for _, j := range jobs {
@@ -69,7 +73,7 @@ func runEdit(cmd *cobra.Command, args []string) error {
 	}
 
 	// Open the editor.
-	if err := openEditor(tmpPath); err != nil {
+	if err := edit(tmpPath); err != nil {
 		return err
 	}
 
@@ -114,20 +118,29 @@ func runEdit(cmd *cobra.Command, args []string) error {
 	var toRemove []string
 
 	for _, e := range edited {
-		if current, exists := existing[e.name]; !exists {
+		current := existing[e.name]
+		if current != nil && current.ScheduleRaw == e.scheduleRaw && current.MaxRetries == e.retries &&
+			current.TimeoutSeconds == e.timeout && current.CommandLine() == e.command {
+			continue
+		}
+
+		// Copied rows have a new name. Recognize their JSON argument list
+		// without treating shell tests such as [ -f file ] as programs.
+		isProgram := current != nil && current.Args != nil
+		if current == nil {
+			isProgram = strings.HasPrefix(e.command, `["`)
+		}
+		if isProgram {
+			var argv []string
+			if err := json.Unmarshal([]byte(e.command), &argv); err != nil || len(argv) == 0 || argv[0] == "" {
+				return fmt.Errorf("job %q requires a JSON array with an executable and its arguments", e.name)
+			}
+			e.command, e.args = argv[0], argv[1:]
+		}
+
+		if current == nil {
 			toAdd = append(toAdd, e)
 		} else {
-			if current.ScheduleRaw == e.scheduleRaw && current.MaxRetries == e.retries &&
-				current.TimeoutSeconds == e.timeout && current.CommandLine() == e.command {
-				continue
-			}
-			if current.Args != nil {
-				var argv []string
-				if err := json.Unmarshal([]byte(e.command), &argv); err != nil || len(argv) == 0 || argv[0] == "" {
-					return fmt.Errorf("job %q requires a JSON array with an executable and its arguments", e.name)
-				}
-				e.command, e.args = argv[0], argv[1:]
-			}
 			toUpdate = append(toUpdate, e)
 		}
 	}
@@ -185,6 +198,7 @@ func runEdit(cmd *cobra.Command, args []string) error {
 			WorkingDir:     dir,
 			Name:           e.name,
 			Command:        e.command,
+			Args:           e.args,
 			ScheduleRaw:    e.scheduleRaw,
 			ScheduleCron:   cronExpr,
 			MaxRetries:     e.retries,
@@ -203,6 +217,7 @@ func runEdit(cmd *cobra.Command, args []string) error {
 		if err != nil {
 			return err
 		}
+		j.Status = "" // Keep any pause or resume made while the editor was open.
 		j.Command, j.Args = e.command, e.args
 		j.ScheduleRaw = e.scheduleRaw
 		j.ScheduleCron = cronExpr

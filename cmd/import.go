@@ -92,6 +92,7 @@ func runImport(cmd *cobra.Command, args []string) error {
 				skipped++
 				continue
 			}
+			existingJob.Status = "" // Only an explicit disable changes the current status.
 			if e.Status == job.StatusPaused || e.Status == job.StatusFailed {
 				existingJob.Status = e.Status
 			}
