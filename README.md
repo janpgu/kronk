@@ -5,7 +5,9 @@
 
 # Cron with a memory
 
-Schedule a script. Come back tomorrow and ask what happened.
+Schedule your own commands. Come back tomorrow and ask what happened.
+
+For example, if your backup script is called `backup.py`, schedule it for 2am each night and check its history with `why`.
 
 ```sh
 kronk every night -- python backup.py
@@ -104,7 +106,7 @@ kronk status
 kronk history --job backup
 ```
 
-- **Use `every` for programs.** Put Kronk flags before `--`. The program receives the arguments after it directly, including spaces and flags. The default name comes from the program or a recognized script such as `backup.py`. Use `--name` to choose another. In `kronk edit`, these commands appear as JSON arrays.
+- **Use `every` for programs.** Put Kronk flags before `--`. The program receives the arguments after it directly, including spaces and flags. The default name comes from the program or a recognized script such as `backup.py`. Use `--name` to choose another. In `kronk edit`, these commands appear as JSON arrays. To copy a program, duplicate its line, give it a new name, and leave the JSON array intact.
 - **Use `add` for shell commands.** Supply one command string for `sh -c` on Unix or `cmd /C` on Windows. This supports pipelines and redirection.
 - **Run from your project directory when adding a job.** Kronk saves that directory for new jobs created with `add`, `every` or `edit`. Check it with `kronk show backup`. A missing directory causes a recorded failure. Older jobs without a saved directory inherit the directory of the process running Kronk.
 - **Check the scheduler's environment.** Kronk doesn't save a copy of your environment. Use an absolute executable path if your scheduler has a different `PATH`. Keep secrets out of commands, arguments and output since these can be stored in SQLite.
@@ -148,6 +150,8 @@ Kronk checks the `--db` flag first, then the `KRONK_DB` environment variable, th
 ## Schedules
 
 Use a natural language schedule or a raw cron expression with `--schedule`.
+
+Kronk rejects schedules with no match in the next five years, such as February 31. If a previously saved job has an impossible schedule, the first tick that finds it due reports the error and clears its deadline without running it. Correct the schedule with `kronk edit`.
 
 | Input | Cron |
 |---|---|
