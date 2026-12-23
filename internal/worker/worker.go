@@ -6,7 +6,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
-	"math"
+	"os"
 	"os/exec"
 	"runtime"
 	"strings"
@@ -17,92 +17,88 @@ import (
 	"github.com/janpgu/kronk/internal/scheduler"
 )
 
-// Execute runs a job as a subprocess, records the result, and updates
-// the job's next_run_at. If the job is already running, it is skipped.
+// Execute runs a scheduled occurrence if it is still due.
 func Execute(database *sql.DB, j *job.Job, verbose bool) error {
-	// Concurrency guard — skip if already running.
-	running, err := db.HasRunningInstance(database, j.ID)
-	if err != nil {
-		return fmt.Errorf("could not check running status for %q: %w", j.Name, err)
+	return execute(database, j, verbose, db.RunOptions{})
+}
+
+// Trigger starts a new occurrence even when the schedule is disabled.
+func Trigger(database *sql.DB, j *job.Job, recoverLegacy bool) error {
+	return execute(database, j, true, db.RunOptions{Manual: true, RecoverLegacy: recoverLegacy})
+}
+
+func execute(database *sql.DB, candidate *job.Job, verbose bool, opts db.RunOptions) error {
+	// Keep the same lock inode across executions. Both Kronk and the child
+	// hold it, so killing Kronk alone cannot let a second tick run the job.
+	var path string
+	if err := database.QueryRow("SELECT file FROM pragma_database_list WHERE name = 'main'").Scan(&path); err != nil {
+		return err
 	}
-	if running {
-		if verbose {
-			fmt.Printf("skipping %q — already running\n", j.Name)
+	var lock *os.File
+	if path != "" { // In-memory databases have no surviving runs after a crash.
+		var err error
+		lock, err = tryLock(fmt.Sprintf("%s.job-%d.lock", path, candidate.ID))
+		if err != nil {
+			return fmt.Errorf("could not lock %q: %w", candidate.Name, err)
 		}
+		if lock == nil {
+			if verbose {
+				fmt.Printf("skipping %q — already running\n", candidate.Name)
+			}
+			return nil
+		}
+		defer lock.Close()
+		opts.Locked = true
+	}
+
+	j, run, err := db.StartRun(database, candidate.ID, opts)
+	if err != nil {
+		return fmt.Errorf("could not start %q: %w", candidate.Name, err)
+	}
+	if run == nil {
 		return nil
 	}
-
-	// Record the start of this run.
-	attempt := lastAttempt(database, j.ID) + 1
-	run := &job.Run{
-		JobID:     j.ID,
-		StartedAt: time.Now(),
-		Attempt:   attempt,
-	}
-	runID, err := db.AddRun(database, run)
-	if err != nil {
-		return fmt.Errorf("could not record run start for %q: %w", j.Name, err)
-	}
-	run.ID = runID
-
 	if verbose {
-		fmt.Printf("running %q (attempt %d): %s\n", j.Name, attempt, j.Command)
+		fmt.Printf("running %q (attempt %d): %s\n", j.Name, run.Attempt, j.Command)
 	}
-
-	// Execute the command as a subprocess.
-	stdout, stderr, exitCode := runCommand(j.Command, j.TimeoutSeconds)
+	stdout, stderr, code := runCommand(j, lock)
 	now := time.Now()
-	run.FinishedAt = &now
-	run.ExitCode = &exitCode
-	run.Stdout = stdout
-	run.Stderr = stderr
+	run.FinishedAt, run.ExitCode = &now, &code
+	run.Stdout, run.Stderr = stdout, stderr
 
-	if err := db.UpdateRun(database, run); err != nil {
-		return fmt.Errorf("could not save run result for %q: %w", j.Name, err)
+	next, err := scheduler.NextRun(j.ScheduleCron, now)
+	if err != nil {
+		return err
 	}
-
-	if exitCode == 0 {
-		// Success — reset attempt counter and schedule next run.
-		if verbose {
+	attempt := 1
+	if code != 0 && run.Attempt <= j.MaxRetries && j.Status == job.StatusActive {
+		// Cap the delay before shifting to avoid overflowing time.Duration.
+		delay := time.Second << min(run.Attempt, 33)
+		next = now.Add(delay)
+		attempt = run.Attempt + 1
+	}
+	if err := db.FinishRun(database, j, run, next, attempt); err != nil {
+		return fmt.Errorf("could not save result for %q: %w", j.Name, err)
+	}
+	if verbose {
+		if code == 0 {
 			fmt.Printf("  ✓ %q finished OK\n", j.Name)
-		}
-		j.LastRunAt = &now
-		nextRun, err := scheduler.NextRun(j.ScheduleCron, now)
-		if err != nil {
-			return fmt.Errorf("could not compute next run for %q: %w", j.Name, err)
-		}
-		j.NextRunAt = &nextRun
-		j.Status = job.StatusActive
-	} else {
-		// Failure — retry with exponential backoff or mark failed.
-		if verbose {
-			fmt.Printf("  ✗ %q failed with exit code %d\n", j.Name, exitCode)
-		}
-		if attempt <= j.MaxRetries {
-			backoff := time.Duration(math.Pow(2, float64(attempt))) * time.Second
-			nextRun := now.Add(backoff)
-			j.NextRunAt = &nextRun
-			j.Status = job.StatusActive
-			if verbose {
-				fmt.Printf("    retrying in %s (attempt %d/%d)\n", backoff, attempt, j.MaxRetries)
-			}
 		} else {
-			j.Status = job.StatusFailed
-			j.LastRunAt = &now
-			if verbose && j.MaxRetries > 0 {
-				fmt.Printf("    no retries remaining — job marked as failed\n")
+			fmt.Printf("  ✗ %q failed with exit code %d\n", j.Name, code)
+			if attempt > 1 {
+				fmt.Printf("    retry %d/%d due in %s\n", run.Attempt, j.MaxRetries, next.Sub(now))
 			}
 		}
 	}
-
-	return db.UpdateJob(database, j)
+	return nil
 }
 
 // runCommand executes a shell command and returns stdout, stderr, and exit code.
 // Uses "sh -c" on Unix and "cmd /C" on Windows.
 // If timeoutSeconds > 0, the process is killed after that many seconds.
-func runCommand(command string, timeoutSeconds int) (stdout, stderr string, exitCode int) {
+func runCommand(j *job.Job, lock *os.File) (stdout, stderr string, exitCode int) {
 	var stdoutBuf, stderrBuf bytes.Buffer
+	command, timeoutSeconds := j.Command, j.TimeoutSeconds
 
 	ctx := context.Background()
 	if timeoutSeconds > 0 {
@@ -118,6 +114,10 @@ func runCommand(command string, timeoutSeconds int) (stdout, stderr string, exit
 		cmd = exec.CommandContext(ctx, "sh", "-c", command)
 	}
 
+	cmd.Dir = j.WorkingDir
+	if lock != nil {
+		inheritLock(cmd, lock)
+	}
 	cmd.Stdout = &stdoutBuf
 	cmd.Stderr = &stderrBuf
 
@@ -134,16 +134,10 @@ func runCommand(command string, timeoutSeconds int) (stdout, stderr string, exit
 			return stdout, stderr, exitErr.ExitCode()
 		}
 		// Command could not be started at all (e.g. binary not found).
+		if j.WorkingDir != "" {
+			return stdout, fmt.Sprintf("could not start in working directory %q: %v", j.WorkingDir, err), 1
+		}
 		return stdout, err.Error(), 1
 	}
 	return stdout, stderr, 0
-}
-
-// lastAttempt returns the highest attempt number for a job's runs, or 0 if none.
-func lastAttempt(database *sql.DB, jobID int64) int {
-	runs, err := db.GetRunsForJob(database, jobID, 1)
-	if err != nil || len(runs) == 0 {
-		return 0
-	}
-	return runs[0].Attempt
 }

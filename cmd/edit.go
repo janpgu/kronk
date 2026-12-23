@@ -164,7 +164,12 @@ func runEdit(cmd *cobra.Command, args []string) error {
 		if err != nil {
 			return err
 		}
+		dir, err := os.Getwd()
+		if err != nil {
+			return fmt.Errorf("could not determine working directory: %w", err)
+		}
 		j := &job.Job{
+			WorkingDir:     dir,
 			Name:           e.name,
 			Command:        e.command,
 			ScheduleRaw:    e.scheduleRaw,
@@ -191,6 +196,7 @@ func runEdit(cmd *cobra.Command, args []string) error {
 		j.MaxRetries = e.retries
 		j.TimeoutSeconds = e.timeout
 		j.NextRunAt = &nextRun
+		j.NextAttempt = 1
 		if err := db.UpdateJob(database, j); err != nil {
 			return err
 		}

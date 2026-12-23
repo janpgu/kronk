@@ -40,7 +40,7 @@ func runPause(cmd *cobra.Command, args []string) error {
 	}
 
 	j.Status = job.StatusPaused
-	if err := db.UpdateJob(database, j); err != nil {
+	if err := db.SetStatus(database, j.ID, j.Status); err != nil {
 		return err
 	}
 

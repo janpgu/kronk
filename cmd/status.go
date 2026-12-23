@@ -5,6 +5,7 @@ import (
 	"os"
 
 	"github.com/janpgu/kronk/internal/db"
+	"github.com/janpgu/kronk/internal/job"
 	"github.com/janpgu/kronk/internal/ui"
 	"github.com/spf13/cobra"
 )
@@ -48,7 +49,7 @@ func runStatus(cmd *cobra.Command, args []string) error {
 	rows := make([][]string, len(jobs))
 	for i, j := range jobs {
 		nextRun := "—"
-		if j.NextRunAt != nil {
+		if j.NextRunAt != nil && j.Status == job.StatusActive {
 			nextRun = j.NextRunAt.Format("Mon 2 Jan 15:04")
 		}
 

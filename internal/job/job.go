@@ -24,10 +24,12 @@ type Job struct {
 	ID             int64
 	Name           string
 	Command        string
-	ScheduleRaw    string    // human-readable input, e.g. "every night"
-	ScheduleCron   string    // resolved cron expression, e.g. "0 2 * * *"
+	ScheduleRaw    string // human-readable input, e.g. "every night"
+	ScheduleCron   string // resolved cron expression, e.g. "0 2 * * *"
 	MaxRetries     int
-	TimeoutSeconds int       // 0 means no timeout
+	NextAttempt    int    // 1 unless a retry is scheduled
+	WorkingDir     string // empty for legacy jobs
+	TimeoutSeconds int    // 0 means no timeout
 	Status         Status
 	CreatedAt      time.Time
 	UpdatedAt      time.Time
@@ -40,8 +42,8 @@ type Run struct {
 	ID         int64
 	JobID      int64
 	StartedAt  time.Time
-	FinishedAt *time.Time // nil if still running
-	ExitCode   *int       // nil if still running
+	FinishedAt *time.Time // nil if unfinished
+	ExitCode   *int       // nil if unfinished or interrupted
 	Stdout     string
 	Stderr     string
 	Attempt    int

@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"fmt"
+	"os"
 	"time"
 
 	"github.com/janpgu/kronk/internal/db"
@@ -58,7 +59,12 @@ func runAdd(cmd *cobra.Command, args []string) error {
 	}
 	defer database.Close()
 
+	dir, err := os.Getwd()
+	if err != nil {
+		return fmt.Errorf("could not determine working directory: %w", err)
+	}
 	j := &job.Job{
+		WorkingDir:     dir,
 		Name:           addName,
 		Command:        command,
 		ScheduleRaw:    addSchedule,

@@ -208,12 +208,6 @@ func TestGetDueJobs(t *testing.T) {
 			t.Fatalf("AddJob(%q) unexpected error: %v", j.Name, err)
 		}
 		j.ID = id
-		// AddJob always inserts as active; update status separately if needed.
-		if j.Status != job.StatusActive {
-			if err := UpdateJob(database, j); err != nil {
-				t.Fatalf("UpdateJob(%q) unexpected error: %v", j.Name, err)
-			}
-		}
 	}
 
 	jobs, err := GetDueJobs(database)
@@ -329,9 +323,12 @@ func TestPruneRuns(t *testing.T) {
 	old := time.Now().Add(-48 * time.Hour)
 	recent := time.Now().Add(-time.Minute)
 
-	// Add one old run and one recent run.
+	// Only completed runs can be pruned, even if an unfinished run is old.
+	if _, err := database.Exec("INSERT INTO runs (job_id, started_at, finished_at) VALUES (?, ?, ?)", jobID, old, old); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := AddRun(database, &job.Run{JobID: jobID, StartedAt: old, Attempt: 1}); err != nil {
-		t.Fatalf("AddRun(old) unexpected error: %v", err)
+		t.Fatal(err)
 	}
 	if _, err := AddRun(database, &job.Run{JobID: jobID, StartedAt: recent, Attempt: 2}); err != nil {
 		t.Fatalf("AddRun(recent) unexpected error: %v", err)
@@ -351,8 +348,8 @@ func TestPruneRuns(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetRunsForJob() unexpected error: %v", err)
 	}
-	if len(runs) != 1 {
-		t.Errorf("GetRunsForJob() after prune = %d runs, want 1", len(runs))
+	if len(runs) != 2 || runs[1].FinishedAt != nil {
+		t.Errorf("expected both unfinished runs, got %+v", runs)
 	}
 }
 
@@ -380,5 +377,57 @@ func TestDeleteJob_CascadesRuns(t *testing.T) {
 	}
 	if len(runs) != 0 {
 		t.Errorf("GetRunsForJob() after delete = %d runs, want 0", len(runs))
+	}
+}
+
+func TestMigrateLegacyJob(t *testing.T) {
+	database, err := Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Close()
+	_, err = database.Exec(`CREATE TABLE jobs (id INTEGER PRIMARY KEY, name TEXT UNIQUE, command TEXT,
+		schedule_raw TEXT, schedule_cron TEXT, max_retries INTEGER, status TEXT,
+		created_at DATETIME, updated_at DATETIME, last_run_at DATETIME, next_run_at DATETIME);
+		INSERT INTO jobs VALUES (1, 'legacy', 'echo hi', 'every minute', '* * * * *', 2, 'failed', ?, ?, NULL, ?)`,
+		time.Now(), time.Now(), time.Now().Add(-time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := Migrate(database); err != nil {
+			t.Fatal(err)
+		}
+	}
+	j, err := GetJob(database, "legacy")
+	if err != nil || j.WorkingDir != "" || j.TimeoutSeconds != 0 || j.NextAttempt != 1 || j.Status != job.StatusFailed {
+		t.Fatalf("legacy job: %+v, %v", j, err)
+	}
+	if due, err := GetDueJobs(database); err != nil || len(due) != 0 {
+		t.Fatalf("disabled legacy job became due: %+v, %v", due, err)
+	}
+}
+
+func TestFinishRunPreservesPause(t *testing.T) {
+	database := openTestDB(t)
+	id, err := AddJob(database, sampleJob("pause"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	j, run, err := StartRun(database, id, RunOptions{Manual: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := SetStatus(database, id, job.StatusPaused); err != nil {
+		t.Fatal(err)
+	}
+	now, code := time.Now(), 0
+	run.FinishedAt, run.ExitCode = &now, &code
+	if err := FinishRun(database, j, run, now.Add(time.Hour), 1); err != nil {
+		t.Fatal(err)
+	}
+	got, err := GetJob(database, j.Name)
+	if err != nil || got.Status != job.StatusPaused || got.LastRunAt == nil {
+		t.Fatalf("pause lost after completion: %+v, %v", got, err)
 	}
 }
