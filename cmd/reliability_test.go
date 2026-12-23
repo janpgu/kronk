@@ -130,7 +130,11 @@ func TestTickUsesSavedDirectory(t *testing.T) {
 	if err := runAdd(nil, []string{command}); err != nil {
 		t.Fatal(err)
 	}
-	t.Chdir(t.TempDir())
+	// The first t.Chdir restores the original directory. A second would keep
+	// the project open until cleanup, blocking its rename on Windows.
+	if err := os.Chdir(filepath.Dir(dir)); err != nil {
+		t.Fatal(err)
+	}
 	database := testConnection(t)
 	for i := range 2 {
 		if i == 1 {
