@@ -1,9 +1,11 @@
 package cmd
 
 import (
+	"encoding/xml"
 	"fmt"
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -19,7 +21,9 @@ var setupCmd = &cobra.Command{
 	Long: `Sets up the system scheduler so that kronk runs automatically every minute.
 
 On Linux and macOS, adds a crontab entry.
-On Windows, writes a silent VBScript launcher and registers a Task Scheduler task.
+On Windows, enables the kronk task, even if it was previously disabled.
+It runs while you are signed in, even when the screen is locked, as long as
+the computer is awake. Signing out stops scheduled ticks.
 
 Safe to run multiple times — existing entries are updated, not duplicated.`,
 	Args: cobra.NoArgs,
@@ -122,20 +126,39 @@ func setupUnix(binary string) error {
 	return nil
 }
 
-// setupWindows writes a silent VBScript launcher and registers a Task Scheduler task.
 func setupWindows(binary string) error {
-	installDir := filepath.Dir(binary)
-	vbsPath := filepath.Join(installDir, "kronk-tick.vbs")
-
-	// Write the VBScript wrapper that launches kronk tick with no console window.
-	vbsContent := fmt.Sprintf(`CreateObject("WScript.Shell").Run "%s tick", 0, False`, binary)
-	if err := os.WriteFile(vbsPath, []byte(vbsContent), 0644); err != nil {
-		return fmt.Errorf("could not write launcher script: %w", err)
+	err := registerWindowsTask(binary, func(name string, args ...string) ([]byte, error) {
+		return exec.Command(name, args...).CombinedOutput()
+	})
+	if err != nil {
+		return err
 	}
-	ui.PrintSuccess(fmt.Sprintf("Silent launcher written: %s", vbsPath))
+	ui.PrintSuccess("Task 'kronk' runs every minute while you are signed in and the PC is awake.")
+	return nil
+}
 
-	// Build the Task Scheduler XML definition.
-	// Note: no encoding declaration — schtasks accepts UTF-8 without it.
+func registerWindowsTask(binary string, run func(string, ...string) ([]byte, error)) error {
+	launcher := filepath.Join(filepath.Dir(binary), "kronk-tick.exe")
+	info, err := os.Stat(launcher)
+	if err != nil {
+		return fmt.Errorf("install kronk-tick.exe alongside kronk.exe before running setup: %w", err)
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("expected a Windows launcher at %q", launcher)
+	}
+
+	owner, err := user.Current()
+	if err != nil {
+		return fmt.Errorf("could not identify the Windows task owner: %w", err)
+	}
+
+	var command strings.Builder
+	if err := xml.EscapeText(&command, []byte(launcher)); err != nil {
+		return fmt.Errorf("could not encode executable path: %w", err)
+	}
+
+	// The launcher waits for the tick. Leave timeouts and per-job
+	// exclusion to the worker so a long job doesn't stop other ticks.
 	taskXML := fmt.Sprintf(`<?xml version="1.0"?>
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
   <RegistrationInfo>
@@ -151,37 +174,44 @@ func setupWindows(binary string) error {
       <Enabled>true</Enabled>
     </TimeTrigger>
   </Triggers>
+  <Principals>
+    <Principal id="KronkUser">
+      <UserId>%s</UserId>
+      <LogonType>InteractiveToken</LogonType>
+      <RunLevel>LeastPrivilege</RunLevel>
+    </Principal>
+  </Principals>
   <Settings>
     <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
     <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
-    <ExecutionTimeLimit>PT5M</ExecutionTimeLimit>
-    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+    <MultipleInstancesPolicy>Parallel</MultipleInstancesPolicy>
     <Enabled>true</Enabled>
   </Settings>
-  <Actions>
+  <Actions Context="KronkUser">
     <Exec>
-      <Command>wscript.exe</Command>
-      <Arguments>//B "%s"</Arguments>
+      <Command>%s</Command>
     </Exec>
   </Actions>
-</Task>`, vbsPath)
+</Task>`, owner.Uid, command.String())
 
-	// Write XML to a temp file — schtasks requires a file path.
-	xmlPath := filepath.Join(os.TempDir(), "kronk-task.xml")
-	if err := os.WriteFile(xmlPath, []byte(taskXML), 0644); err != nil {
-		return fmt.Errorf("could not write task XML: %w", err)
-	}
-	defer os.Remove(xmlPath)
-
-	// Remove existing task silently before re-creating.
-	exec.Command("schtasks", "/delete", "/tn", "kronk", "/f").Run() //nolint:errcheck
-
-	// Register the task.
-	out, err := exec.Command("schtasks", "/create", "/tn", "kronk", "/xml", xmlPath, "/f").CombinedOutput()
+	file, err := os.CreateTemp("", "kronk-task-*.xml")
 	if err != nil {
-		return fmt.Errorf("could not register Task Scheduler task: %s", strings.TrimSpace(string(out)))
+		return fmt.Errorf("could not create task XML: %w", err)
+	}
+	defer os.Remove(file.Name())
+	_, writeErr := file.WriteString(taskXML)
+	closeErr := file.Close()
+	if writeErr != nil {
+		return fmt.Errorf("could not write task XML: %w", writeErr)
+	}
+	if closeErr != nil {
+		return fmt.Errorf("could not close task XML: %w", closeErr)
 	}
 
-	ui.PrintSuccess("Task Scheduler task 'kronk' registered (runs every minute, including on battery)")
+	out, err := run("schtasks.exe", "/create", "/tn", "kronk", "/xml", file.Name(), "/f")
+	if err != nil {
+		return fmt.Errorf("could not register Task Scheduler task: %w: %s", err, strings.TrimSpace(string(out)))
+	}
 	return nil
 }

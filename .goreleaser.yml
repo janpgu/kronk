@@ -17,8 +17,19 @@ builds:
     ldflags:
       - -X main.version={{.Version}}
 
+  - id: kronk-tick
+    main: ./cmd/kronk-tick
+    binary: kronk-tick
+    env:
+      - CGO_ENABLED=0
+    goos: [windows]
+    goarch: [amd64, arm64]
+    ldflags:
+      - -H=windowsgui
+
 archives:
-  - formats:
+  - allow_different_binary_count: true
+    formats:
       - tar.gz
     format_overrides:
       - goos: windows
@@ -43,5 +54,3 @@ scoops:
     homepage: "https://github.com/janpgu/kronk"
     description: "Pull the lever. Zero-infrastructure job scheduler with history, retries, and natural language scheduling."
     license: "MIT"
-    post_install:
-      - "kronk setup"

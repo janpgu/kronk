@@ -14,7 +14,7 @@ kronk every night -- python backup.py
 kronk why backup
 ```
 
-Kronk is one Go binary with a SQLite database. Cron or Windows Task Scheduler wakes it up every minute. Kronk runs what's due, saves the output and exit code, then exits.
+Kronk stores your jobs and run history in SQLite. Cron or Windows Task Scheduler wakes it up every minute. Kronk runs what's due, saves the output and exit code, then exits.
 
 ## Try a success and a failure
 
@@ -85,12 +85,26 @@ scoop bucket add kronk https://github.com/janpgu/scoop-kronk
 scoop install kronk
 ```
 
-Scoop runs `kronk setup` automatically to register with Task Scheduler.
+Run `kronk setup` once to enable automatic scheduling or replace the old VBScript task. This also re-enables a disabled task. Skip setup to leave Task Scheduler unchanged.
+
+Windows packages include `kronk-tick.exe` alongside `kronk.exe`. The launcher runs `kronk tick` every minute without opening a console. Jobs use your signed-in account’s permissions. Kronk stores no Windows password.
+
+**Locking the screen is fine.** The PC must be awake and you must be signed in. If you sign out or the computer sleeps, the next tick after you return picks up overdue jobs. It runs each due job once, even if several intervals passed.
+
+To pause the task, run `Disable-ScheduledTask -TaskPath '\' -TaskName 'kronk'` in PowerShell.
+
+If Microsoft Defender quarantines Kronk, leave it quarantined and check Protection History. Include the release version, architecture and detection name when reporting the issue. Keep local job data and private paths out of public reports.
 
 **Or build from source:**
 
 ```sh
 go install github.com/janpgu/kronk@latest
+```
+
+For automatic scheduling on Windows, also install the launcher in the same directory.
+
+```powershell
+go install -ldflags="-H=windowsgui" github.com/janpgu/kronk/cmd/kronk-tick@latest
 ```
 
 Then run `kronk setup` to register with the system scheduler.
