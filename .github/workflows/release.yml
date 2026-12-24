@@ -39,5 +39,20 @@ jobs:
           args: release --clean ${{ steps.notes.outputs.args }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
           SCOOP_BUCKET_TOKEN: ${{ secrets.SCOOP_BUCKET_TOKEN }}
+
+      - name: Generate the Homebrew formula
+        run: |
+          test "$GITHUB_REF_NAME" = "v$(jq -r .version dist/metadata.json)"
+          erb -T - .github/kronk.rb.erb > dist/kronk.rb
+          ruby -c dist/kronk.rb
+
+      - name: Update the Homebrew tap
+        env:
+          GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+        run: |
+          endpoint=repos/janpgu/homebrew-kronk/contents/kronk.rb
+          sha=$(gh api "$endpoint" --jq .sha)
+          gh api --method PUT "$endpoint" --silent \
+            -f sha="$sha" -f message="chore: update kronk to $GITHUB_REF_NAME" \
+            -f content="$(base64 -w0 dist/kronk.rb)"

@@ -73,7 +73,10 @@ Wrong lever. The failure stays in history and the job is still scheduled for 2am
 
 ```sh
 brew install janpgu/kronk/kronk
+kronk setup
 ```
+
+Run `kronk setup` once after installing or upgrading from v0.3.0. It registers a stable Homebrew path with cron so future upgrades keep working.
 
 **Windows via Scoop:**
 
@@ -82,7 +85,7 @@ scoop bucket add kronk https://github.com/janpgu/scoop-kronk
 scoop install kronk
 ```
 
-Both installers run `kronk setup` to register the system scheduler.
+Scoop runs `kronk setup` automatically to register with Task Scheduler.
 
 **Or build from source:**
 

@@ -1,0 +1,41 @@
+<%
+require "digest"
+require "json"
+
+version = JSON.parse(File.read("dist/metadata.json")).fetch("version")
+abort "Invalid release version" unless version.match?(/\A\d+\.\d+\.\d+[a-zA-Z0-9.+-]*\z/)
+-%>
+# Generated from janpgu/kronk's .github/kronk.rb.erb.
+class Kronk < Formula
+  desc "Job scheduler with history, retries, and natural language scheduling"
+  homepage "https://github.com/janpgu/kronk"
+  version "<%= version %>"
+  license "MIT"
+<% { "macos" => "darwin", "linux" => "linux" }.each do |platform, os| -%>
+
+  on_<%= platform %> do
+<% { "arm" => "arm64", "intel" => "amd64" }.each do |cpu, arch| -%>
+<% archive = "kronk-#{version}-#{os}-#{arch}.tar.gz" -%>
+    on_<%= cpu %> do
+      url "https://github.com/janpgu/kronk/releases/download/v<%= version %>/<%= archive %>"
+      sha256 "<%= Digest::SHA256.file("dist/#{archive}").hexdigest %>"
+    end
+<% end -%>
+  end
+<% end -%>
+
+  def install
+    bin.install "kronk"
+  end
+
+  def caveats
+    <<~EOS
+      After installing or upgrading from v0.3.0, register Kronk with cron once:
+        kronk setup
+    EOS
+  end
+
+  test do
+    assert_equal "kronk #{version}", shell_output("#{bin}/kronk version").strip
+  end
+end
