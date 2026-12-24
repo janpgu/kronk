@@ -36,16 +36,17 @@ jobs:
       - name: Test
         run: go test ./...
 
-      - name: Check release configuration
+      - name: Install GoReleaser
         if: runner.os == 'Linux'
         uses: goreleaser/goreleaser-action@v6
         with:
           version: "~> v2"
-          args: check
+          install-only: true
 
-      - name: Test Homebrew packaging without publishing
+      - name: Check release configuration and test Homebrew packaging
         if: runner.os == 'Linux'
         run: |
+          goreleaser check
           goreleaser release --snapshot
           erb -T - .github/kronk.rb.erb > dist/kronk.rb
           ruby -c dist/kronk.rb
