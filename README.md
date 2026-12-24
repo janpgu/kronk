@@ -85,11 +85,11 @@ scoop bucket add kronk https://github.com/janpgu/scoop-kronk
 scoop install kronk
 ```
 
-Windows installation leaves Task Scheduler alone. To enable automatic scheduling, run `kronk setup` once. You can use `kronk trigger` without registering a task.
+To enable automatic scheduling, run `kronk setup` once after installation. This replaces the old VBScript task and enables it even if you previously disabled it. Skip setup to keep it disabled.
 
-**Upgrading from v0.4.0 or earlier?** Earlier installers registered a VBScript launcher. After upgrading to a version with direct registration, run `kronk setup` to replace the old task. This also enables a previously disabled task. Skip setup if you want to keep it disabled.
+Task Scheduler runs `kronk.exe tick` every minute outside your desktop session, so no console window opens. The task is visible in Task Scheduler and runs under your account, including on battery. Windows uses [S4U](https://learn.microsoft.com/en-us/windows/win32/api/taskschd/ne-taskschd-task_logon_type) without storing a password. Your account needs the **Log on as a batch job** right.
 
-The new task runs `kronk.exe tick` directly every minute, including on battery. A console window may appear while it runs. To pause automatic scheduling without changing any job definitions, run `Disable-ScheduledTask -TaskPath '\' -TaskName 'kronk'` in PowerShell.
+**Scheduled jobs are limited to local resources.** They cannot access network shares or EFS-encrypted files. A manual `kronk trigger` uses your current session, so it can succeed where a scheduled run fails. To pause the task, run `Disable-ScheduledTask -TaskPath '\' -TaskName 'kronk'` in PowerShell.
 
 If Microsoft Defender quarantines Kronk, leave it quarantined and check Protection History. Include the release version, architecture and detection name when reporting the issue. Keep local job data and private paths out of public reports.
 

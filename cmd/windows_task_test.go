@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"os/user"
 	"runtime"
 	"slices"
 	"testing"
@@ -12,6 +13,10 @@ import (
 
 func TestWindowsTaskRegistration(t *testing.T) {
 	const binary = `C:\Users\Renée & Co\scoop\apps\kronk\current\kronk.exe`
+	owner, err := user.Current()
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, fail := range []bool{false, true} {
 		var taskPath string
 		run := func(name string, args ...string) ([]byte, error) {
@@ -28,6 +33,10 @@ func TestWindowsTaskRegistration(t *testing.T) {
 				t.Fatal(err)
 			}
 			var task struct {
+				UserID    string   `xml:"Principals>Principal>UserId"`
+				Logon     string   `xml:"Principals>Principal>LogonType"`
+				RunLevel  string   `xml:"Principals>Principal>RunLevel"`
+				Hidden    bool     `xml:"Settings>Hidden"`
 				Commands  []string `xml:"Actions>Exec>Command"`
 				Arguments []string `xml:"Actions>Exec>Arguments"`
 				Interval  string   `xml:"Triggers>TimeTrigger>Repetition>Interval"`
@@ -36,6 +45,9 @@ func TestWindowsTaskRegistration(t *testing.T) {
 			}
 			if err := xml.Unmarshal(data, &task); err != nil {
 				t.Fatal(err)
+			}
+			if task.UserID != owner.Uid || task.Logon != "S4U" || task.RunLevel != "LeastPrivilege" || task.Hidden {
+				t.Fatalf("expected a visible task running non-interactively as the current user: %+v", task)
 			}
 			if !slices.Equal(task.Commands, []string{binary}) || !slices.Equal(task.Arguments, []string{"tick"}) {
 				t.Fatalf("expected a direct tick action: %+v", task)
@@ -54,6 +66,9 @@ func TestWindowsTaskRegistration(t *testing.T) {
 					$service.Connect()
 					$task = $service.NewTask(0)
 					$task.XmlText = [IO.File]::ReadAllText($env:KRONK_TEST_TASK_XML)
+					if ($task.Principal.LogonType -ne 2 -or $task.Principal.RunLevel -ne 0 -or $task.Settings.Hidden) {
+						throw 'Unexpected Windows task security context'
+					}
 					$action = $task.Actions.Item(1)
 					if ($action.Path -cne $env:KRONK_TEST_BINARY -or $action.Arguments -cne 'tick') {
 						throw 'Unexpected Windows task action'

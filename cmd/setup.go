@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -20,8 +21,9 @@ var setupCmd = &cobra.Command{
 	Long: `Sets up the system scheduler so that kronk runs automatically every minute.
 
 On Linux and macOS, adds a crontab entry.
-On Windows, creates or updates the kronk task to run kronk.exe tick directly.
-Running setup enables the task, even if it was previously disabled.
+On Windows, enables the kronk task, even if it was previously disabled.
+It runs off the desktop under your account, without storing a password.
+Scheduled jobs cannot access network resources or EFS-encrypted files.
 
 Safe to run multiple times — existing entries are updated, not duplicated.`,
 	Args: cobra.NoArgs,
@@ -131,11 +133,17 @@ func setupWindows(binary string) error {
 	if err != nil {
 		return err
 	}
-	ui.PrintSuccess("Task Scheduler task 'kronk' registered (runs every minute, including on battery)")
+	ui.PrintSuccess("Task 'kronk' runs every minute in a non-interactive Windows session.")
+	fmt.Println("Scheduled jobs cannot access network resources or EFS-encrypted files.")
 	return nil
 }
 
 func registerWindowsTask(binary string, run func(string, ...string) ([]byte, error)) error {
+	owner, err := user.Current()
+	if err != nil {
+		return fmt.Errorf("could not identify the Windows task owner: %w", err)
+	}
+
 	var command strings.Builder
 	if err := xml.EscapeText(&command, []byte(binary)); err != nil {
 		return fmt.Errorf("could not encode executable path: %w", err)
@@ -158,6 +166,13 @@ func registerWindowsTask(binary string, run func(string, ...string) ([]byte, err
       <Enabled>true</Enabled>
     </TimeTrigger>
   </Triggers>
+  <Principals>
+    <Principal id="KronkUser">
+      <UserId>%s</UserId>
+      <LogonType>S4U</LogonType>
+      <RunLevel>LeastPrivilege</RunLevel>
+    </Principal>
+  </Principals>
   <Settings>
     <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
     <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
@@ -165,13 +180,13 @@ func registerWindowsTask(binary string, run func(string, ...string) ([]byte, err
     <MultipleInstancesPolicy>Parallel</MultipleInstancesPolicy>
     <Enabled>true</Enabled>
   </Settings>
-  <Actions>
+  <Actions Context="KronkUser">
     <Exec>
       <Command>%s</Command>
       <Arguments>tick</Arguments>
     </Exec>
   </Actions>
-</Task>`, command.String())
+</Task>`, owner.Uid, command.String())
 
 	file, err := os.CreateTemp("", "kronk-task-*.xml")
 	if err != nil {
