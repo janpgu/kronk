@@ -130,7 +130,11 @@ func TestTickUsesSavedDirectory(t *testing.T) {
 	if err := runAdd(nil, []string{command}); err != nil {
 		t.Fatal(err)
 	}
-	t.Chdir(t.TempDir())
+	// The first t.Chdir restores the original directory. A second would keep
+	// the project open until cleanup, blocking its rename on Windows.
+	if err := os.Chdir(filepath.Dir(dir)); err != nil {
+		t.Fatal(err)
+	}
 	database := testConnection(t)
 	for i := range 2 {
 		if i == 1 {
@@ -156,10 +160,22 @@ func TestTickUsesSavedDirectory(t *testing.T) {
 }
 
 func TestInterruptedWorker(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("uses a POSIX shell loop")
-	}
 	if path := os.Getenv("KRONK_TEST_WORKER_DB"); path != "" {
+		// Run the child in this test binary so Windows also exercises handle
+		// inheritance, without depending on shell commands or external tools.
+		if os.Args[len(os.Args)-1] == "wait-for-release" {
+			if err := os.WriteFile("ready", nil, 0600); err != nil {
+				t.Fatal(err)
+			}
+			deadline := time.Now().Add(15 * time.Second)
+			for time.Now().Before(deadline) {
+				if _, err := os.Stat("done"); err == nil {
+					return
+				}
+				time.Sleep(25 * time.Millisecond)
+			}
+			t.Fatal("child was never released")
+		}
 		cfg.DBPath = path
 		if err := runTrigger(nil, []string{"backup"}); err != nil {
 			t.Fatal(err)
@@ -171,7 +187,12 @@ func TestInterruptedWorker(t *testing.T) {
 	worker := exec.Command(os.Args[0], "-test.run=^TestInterruptedWorker$")
 	worker.Dir = dir
 	worker.Env = append(os.Environ(), "KRONK_TEST_WORKER_DB="+cfg.DBPath)
-	j := addTestJob(t, "backup", `touch ready; i=0; while [ ! -f done ] && [ "$i" -lt 200 ]; do sleep 0.05; i=$((i+1)); done`, "every minute", "* * * * *")
+	j := addTestJob(t, "backup", os.Args[0], "every minute", "* * * * *")
+	database := testConnection(t)
+	j.Args = []string{"-test.run=^TestInterruptedWorker$", "--", "wait-for-release"}
+	if err := db.UpdateJob(database, j); err != nil {
+		t.Fatal(err)
+	}
 	if err := worker.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -198,8 +219,8 @@ func TestInterruptedWorker(t *testing.T) {
 	if err := worker.Wait(); err == nil {
 		t.Fatal("expected interrupted worker")
 	}
-	database := testConnection(t)
-	if _, err := database.Exec("UPDATE jobs SET command = 'echo recovered'"); err != nil {
+	j.Command, j.Args = "echo recovered", nil
+	if err := db.UpdateJob(database, j); err != nil {
 		t.Fatal(err)
 	}
 	if err := runTrigger(nil, []string{j.Name}); err != nil {

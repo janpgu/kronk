@@ -3,6 +3,9 @@ package db
 import (
 	"database/sql"
 	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -380,18 +383,17 @@ func TestDeleteJob_CascadesRuns(t *testing.T) {
 	}
 }
 
-func TestMigrateLegacyJob(t *testing.T) {
-	database, err := Open(":memory:")
+func TestMigrateFromV030(t *testing.T) {
+	fixture, err := os.ReadFile("testdata/v0.3.0.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	database, err := Open(filepath.Join(t.TempDir(), "kronk.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer database.Close()
-	_, err = database.Exec(`CREATE TABLE jobs (id INTEGER PRIMARY KEY, name TEXT UNIQUE, command TEXT,
-		schedule_raw TEXT, schedule_cron TEXT, max_retries INTEGER, status TEXT,
-		created_at DATETIME, updated_at DATETIME, last_run_at DATETIME, next_run_at DATETIME);
-		INSERT INTO jobs VALUES (1, 'legacy', 'echo hi', 'every minute', '* * * * *', 2, 'failed', ?, ?, NULL, ?)`,
-		time.Now(), time.Now(), time.Now().Add(-time.Hour))
-	if err != nil {
+	if _, err := database.Exec(string(fixture)); err != nil {
 		t.Fatal(err)
 	}
 	for range 2 {
@@ -399,12 +401,49 @@ func TestMigrateLegacyJob(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	j, err := GetJob(database, "legacy")
-	if err != nil || j.WorkingDir != "" || j.TimeoutSeconds != 0 || j.NextAttempt != 1 || j.Status != job.StatusFailed {
-		t.Fatalf("legacy job: %+v, %v", j, err)
+
+	jobs, err := GetAllJobs(database)
+	if err != nil || len(jobs) != 4 {
+		t.Fatalf("migrated jobs: %v, %v", jobs, err)
 	}
-	if due, err := GetDueJobs(database); err != nil || len(due) != 0 {
-		t.Fatalf("disabled legacy job became due: %+v, %v", due, err)
+	for _, j := range jobs {
+		if j.WorkingDir != "" || j.Args != nil || j.TimeoutSeconds != 0 || j.NextAttempt != 1 {
+			t.Errorf("unexpected migration defaults: %+v", j)
+		}
+	}
+	backup := jobs[0]
+	if backup.Name != "backup" || backup.Command != "echo done" || backup.MaxRetries != 2 ||
+		backup.LastRunAt == nil || backup.NextRunAt == nil || !backup.NextRunAt.Equal(time.Date(2025, 1, 2, 2, 0, 0, 0, time.UTC)) {
+		t.Errorf("lost backup configuration or timestamps: %+v", backup)
+	}
+	if jobs[1].Status != job.StatusFailed || jobs[2].Status != job.StatusPaused {
+		t.Fatal("disabled jobs changed state")
+	}
+	due, err := GetDueJobs(database)
+	if err != nil || len(due) != 2 {
+		t.Fatalf("expected only the two active jobs to be due: %v, %v", due, err)
+	}
+	for _, j := range due {
+		if j.Name != "backup" && j.Name != "unfinished" {
+			t.Errorf("disabled legacy job %q became due", j.Name)
+		}
+	}
+
+	runs, err := GetAllRunsWithNames(database, 10)
+	if err != nil || len(runs) != 3 {
+		t.Fatalf("migrated history: %v, %v", runs, err)
+	}
+	if runs[0].FinishedAt != nil || runs[0].ExitCode != nil ||
+		runs[1].ExitCode == nil || *runs[1].ExitCode != 9 || runs[1].Stderr != "failed" ||
+		runs[2].JobName != "backup" || !runs[2].Succeeded() || runs[2].Attempt != 3 || runs[2].Stdout != "done" {
+		t.Fatal("legacy history changed during migration")
+	}
+	if _, _, err := StartRun(database, runs[0].JobID, RunOptions{Locked: true}); err == nil || !strings.Contains(err.Error(), "--recover") {
+		t.Fatalf("legacy unfinished run should require explicit recovery: %v", err)
+	}
+	_, run, err := StartRun(database, backup.ID, RunOptions{Locked: true})
+	if err != nil || run == nil || run.Attempt != 1 {
+		t.Fatalf("expected a fresh attempt after upgrade: %+v, %v", run, err)
 	}
 }
 
