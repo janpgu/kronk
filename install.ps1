@@ -1,4 +1,4 @@
-# Install the Windows binary. Run 'kronk setup' separately to enable scheduling.
+# Install Kronk for Windows. Run 'kronk setup' separately to enable scheduling.
 param(
     [string]$Version = "latest",
     [string]$InstallDir = "$env:USERPROFILE\bin",
@@ -41,8 +41,18 @@ try {
 
     $unpacked = Join-Path $temp "unpacked"
     Expand-Archive -LiteralPath $zip -DestinationPath $unpacked
+    $files = @((Join-Path $unpacked "kronk.exe"))
+    # Older releases shipped only the CLI.
+    if ([version]$number -gt [version]"0.4.0") {
+        $files += Join-Path $unpacked "kronk-tick.exe"
+    }
+    foreach ($file in $files) {
+        if (-not (Test-Path -LiteralPath $file -PathType Leaf)) {
+            throw "Release archive is missing $(Split-Path -Leaf $file)."
+        }
+    }
     New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
-    Copy-Item -LiteralPath (Join-Path $unpacked "kronk.exe") -Destination $InstallDir -Force
+    Copy-Item -LiteralPath $files -Destination $InstallDir -Force
 } finally {
     Remove-Item -LiteralPath $temp -Recurse -Force
 }

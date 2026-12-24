@@ -17,8 +17,19 @@ builds:
     ldflags:
       - -X main.version={{.Version}}
 
+  - id: kronk-tick
+    main: ./cmd/kronk-tick
+    binary: kronk-tick
+    env:
+      - CGO_ENABLED=0
+    goos: [windows]
+    goarch: [amd64, arm64]
+    ldflags:
+      - -H=windowsgui
+
 archives:
-  - formats:
+  - allow_different_binary_count: true
+    formats:
       - tar.gz
     format_overrides:
       - goos: windows

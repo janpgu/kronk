@@ -6,13 +6,28 @@ import (
 	"os"
 	"os/exec"
 	"os/user"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"testing"
 )
 
 func TestWindowsTaskRegistration(t *testing.T) {
-	const binary = `C:\Users\Renée & Co\scoop\apps\kronk\current\kronk.exe`
+	dir := filepath.Join(t.TempDir(), "Renée & Co")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	binary := filepath.Join(dir, "kronk.exe")
+	launcher := filepath.Join(dir, "kronk-tick.exe")
+	if err := registerWindowsTask(binary, func(string, ...string) ([]byte, error) {
+		t.Fatal("attempted registration without the launcher")
+		return nil, nil
+	}); err == nil {
+		t.Fatal("missing launcher accepted")
+	}
+	if err := os.WriteFile(launcher, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
 	owner, err := user.Current()
 	if err != nil {
 		t.Fatal(err)
@@ -46,11 +61,11 @@ func TestWindowsTaskRegistration(t *testing.T) {
 			if err := xml.Unmarshal(data, &task); err != nil {
 				t.Fatal(err)
 			}
-			if task.UserID != owner.Uid || task.Logon != "S4U" || task.RunLevel != "LeastPrivilege" || task.Hidden {
-				t.Fatalf("expected a visible task running non-interactively as the current user: %+v", task)
+			if task.UserID != owner.Uid || task.Logon != "InteractiveToken" || task.RunLevel != "LeastPrivilege" || task.Hidden {
+				t.Fatalf("expected a visible task in the signed-in user session: %+v", task)
 			}
-			if !slices.Equal(task.Commands, []string{binary}) || !slices.Equal(task.Arguments, []string{"tick"}) {
-				t.Fatalf("expected a direct tick action: %+v", task)
+			if !slices.Equal(task.Commands, []string{launcher}) || len(task.Arguments) != 0 {
+				t.Fatalf("expected the native tick launcher: %+v", task)
 			}
 			if task.Interval != "PT1M" || task.Limit != "PT0S" || task.Instances != "Parallel" {
 				t.Fatalf("unexpected scheduling policy: %+v", task)
@@ -66,14 +81,14 @@ func TestWindowsTaskRegistration(t *testing.T) {
 					$service.Connect()
 					$task = $service.NewTask(0)
 					$task.XmlText = [IO.File]::ReadAllText($env:KRONK_TEST_TASK_XML)
-					if ($task.Principal.LogonType -ne 2 -or $task.Principal.RunLevel -ne 0 -or $task.Settings.Hidden) {
+					if ($task.Principal.LogonType -ne 3 -or $task.Principal.RunLevel -ne 0 -or $task.Settings.Hidden) {
 						throw 'Unexpected Windows task security context'
 					}
 					$action = $task.Actions.Item(1)
-					if ($action.Path -cne $env:KRONK_TEST_BINARY -or $action.Arguments -cne 'tick') {
+					if ($action.Path -cne $env:KRONK_TEST_BINARY -or $action.Arguments) {
 						throw 'Unexpected Windows task action'
 					}`)
-				check.Env = append(os.Environ(), "KRONK_TEST_TASK_XML="+taskPath, "KRONK_TEST_BINARY="+binary)
+				check.Env = append(os.Environ(), "KRONK_TEST_TASK_XML="+taskPath, "KRONK_TEST_BINARY="+launcher)
 				if out, err := check.CombinedOutput(); err != nil {
 					t.Fatalf("Windows could not parse the task: %v: %s", err, out)
 				}

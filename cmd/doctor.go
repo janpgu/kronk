@@ -84,8 +84,8 @@ func printSetupInstructions(binary string) {
 
 	switch runtime.GOOS {
 	case "windows":
-		fmt.Println("  Task Scheduler runs kronk.exe tick every minute outside the desktop.")
-		fmt.Println("  Scheduled jobs cannot access network resources or EFS-encrypted files.")
+		fmt.Println("  Task Scheduler runs kronk-tick.exe every minute while you are signed in.")
+		fmt.Println("  Locking the screen is fine. The PC must be awake.")
 	default:
 		fmt.Printf("  This adds the following crontab entry:\n")
 		fmt.Printf("  * * * * * %s tick\n", cronBinary(binary))

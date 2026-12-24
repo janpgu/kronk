@@ -54,5 +54,8 @@ jobs:
           goreleaser check
           goreleaser release --snapshot
           jq -e '(.pre_install == null) and (.post_install == null)' dist/scoop/kronk.json
+          for arch in amd64 arm64; do
+            unzip -t dist/*-windows-"$arch".zip kronk.exe kronk-tick.exe
+          done
           erb -T - .github/kronk.rb.erb > dist/kronk.rb
           ruby -c dist/kronk.rb

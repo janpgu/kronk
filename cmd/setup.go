@@ -22,8 +22,8 @@ var setupCmd = &cobra.Command{
 
 On Linux and macOS, adds a crontab entry.
 On Windows, enables the kronk task, even if it was previously disabled.
-It runs off the desktop under your account, without storing a password.
-Scheduled jobs cannot access network resources or EFS-encrypted files.
+It runs while you are signed in, even when the screen is locked, as long as
+the computer is awake. Signing out stops scheduled ticks.
 
 Safe to run multiple times — existing entries are updated, not duplicated.`,
 	Args: cobra.NoArgs,
@@ -133,23 +133,31 @@ func setupWindows(binary string) error {
 	if err != nil {
 		return err
 	}
-	ui.PrintSuccess("Task 'kronk' runs every minute in a non-interactive Windows session.")
-	fmt.Println("Scheduled jobs cannot access network resources or EFS-encrypted files.")
+	ui.PrintSuccess("Task 'kronk' runs every minute while you are signed in and the PC is awake.")
 	return nil
 }
 
 func registerWindowsTask(binary string, run func(string, ...string) ([]byte, error)) error {
+	launcher := filepath.Join(filepath.Dir(binary), "kronk-tick.exe")
+	info, err := os.Stat(launcher)
+	if err != nil {
+		return fmt.Errorf("install kronk-tick.exe alongside kronk.exe before running setup: %w", err)
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("expected a Windows launcher at %q", launcher)
+	}
+
 	owner, err := user.Current()
 	if err != nil {
 		return fmt.Errorf("could not identify the Windows task owner: %w", err)
 	}
 
 	var command strings.Builder
-	if err := xml.EscapeText(&command, []byte(binary)); err != nil {
+	if err := xml.EscapeText(&command, []byte(launcher)); err != nil {
 		return fmt.Errorf("could not encode executable path: %w", err)
 	}
 
-	// Task Scheduler now tracks the tick itself. Leave timeouts and per-job
+	// The launcher waits for the tick. Leave timeouts and per-job
 	// exclusion to the worker so a long job doesn't stop other ticks.
 	taskXML := fmt.Sprintf(`<?xml version="1.0"?>
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
@@ -169,7 +177,7 @@ func registerWindowsTask(binary string, run func(string, ...string) ([]byte, err
   <Principals>
     <Principal id="KronkUser">
       <UserId>%s</UserId>
-      <LogonType>S4U</LogonType>
+      <LogonType>InteractiveToken</LogonType>
       <RunLevel>LeastPrivilege</RunLevel>
     </Principal>
   </Principals>
@@ -183,7 +191,6 @@ func registerWindowsTask(binary string, run func(string, ...string) ([]byte, err
   <Actions Context="KronkUser">
     <Exec>
       <Command>%s</Command>
-      <Arguments>tick</Arguments>
     </Exec>
   </Actions>
 </Task>`, owner.Uid, command.String())
