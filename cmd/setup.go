@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 
@@ -43,25 +44,72 @@ func runSetup(cmd *cobra.Command, args []string) error {
 	}
 }
 
-// setupUnix adds a crontab entry for `kronk tick` if one is not already present.
-func setupUnix(binary string) error {
-	cronLine := fmt.Sprintf("* * * * * %s tick", binary)
-
-	// Read existing crontab.
-	out, err := exec.Command("crontab", "-l").Output()
-	existing := ""
-	if err == nil {
-		existing = string(out)
+// Homebrew moves the executable on each upgrade. Use its stable opt link
+// only when it points at the exact binary running setup.
+func cronBinary(binary string) string {
+	resolved, err := filepath.EvalSymlinks(binary)
+	if err != nil {
+		return binary
 	}
-	// A non-zero exit from `crontab -l` just means no crontab exists yet — not an error.
+	prefix, _, ok := strings.Cut(resolved, "/Cellar/kronk/")
+	if !ok {
+		return binary
+	}
+	stable := prefix + "/opt/kronk/bin/kronk"
+	if target, err := filepath.EvalSymlinks(stable); err == nil && target == resolved {
+		return stable
+	}
+	return binary
+}
 
-	if strings.Contains(existing, binary+" tick") {
+func updatedCrontab(existing, binary string) string {
+	const schedule = "* * * * * "
+	registered := false
+	for line := range strings.SplitSeq(existing, "\n") {
+		if !strings.HasPrefix(strings.TrimSpace(line), "#") && strings.Contains(line, binary+" tick") {
+			registered = true
+			break
+		}
+	}
+	if prefix, ok := strings.CutSuffix(binary, "/opt/kronk/bin/kronk"); ok {
+		// Replace only generated entries, in place so cron environment settings still apply.
+		start := regexp.QuoteMeta(schedule + prefix + "/Cellar/kronk/")
+		old := regexp.MustCompile(`(?m)^` + start + `[0-9][0-9A-Za-z._+-]*/bin/kronk tick(\n|$)`)
+		existing = old.ReplaceAllStringFunc(existing, func(string) string {
+			if registered {
+				return ""
+			}
+			registered = true
+			return schedule + binary + " tick\n"
+		})
+	}
+	if registered {
+		return existing
+	}
+	if existing != "" && !strings.HasSuffix(existing, "\n") {
+		existing += "\n"
+	}
+	return existing + schedule + binary + " tick\n"
+}
+
+func setupUnix(binary string) error {
+	binary = cronBinary(binary)
+	read := exec.Command("crontab", "-l")
+	read.Env = append(os.Environ(), "LC_ALL=C")
+	out, err := read.Output()
+	if err != nil {
+		// Never replace a crontab that we could not read.
+		exit, ok := err.(*exec.ExitError)
+		if !ok || exit.ExitCode() != 1 || !strings.Contains(string(exit.Stderr), "no crontab for") {
+			return fmt.Errorf("could not read crontab: %w", err)
+		}
+	}
+	updated := updatedCrontab(string(out), binary)
+	if updated == string(out) {
 		ui.PrintSuccess("Crontab entry already present — nothing to do.")
 		return nil
 	}
 
-	// Append the new entry and install.
-	updated := strings.TrimRight(existing, "\n") + "\n" + cronLine + "\n"
 	pipe := exec.Command("crontab", "-")
 	pipe.Stdin = strings.NewReader(updated)
 	pipe.Stdout = os.Stdout
@@ -70,7 +118,7 @@ func setupUnix(binary string) error {
 		return fmt.Errorf("could not update crontab: %w", err)
 	}
 
-	ui.PrintSuccess(fmt.Sprintf("Crontab entry added: %s", cronLine))
+	ui.PrintSuccess(fmt.Sprintf("Crontab updated: * * * * * %s tick", binary))
 	return nil
 }
 

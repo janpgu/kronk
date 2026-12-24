@@ -34,21 +34,6 @@ release:
     owner: janpgu
     name: kronk
 
-brews:
-  - name: kronk
-    repository:
-      owner: janpgu
-      name: homebrew-kronk
-      token: "{{ .Env.HOMEBREW_TAP_TOKEN }}"
-    homepage: "https://github.com/janpgu/kronk"
-    description: "Pull the lever. Zero-infrastructure job scheduler with history, retries, and natural language scheduling."
-    license: "MIT"
-    install: |
-      bin.install "kronk"
-      system "#{bin}/kronk", "setup"
-    test: |
-      system "#{bin}/kronk", "version"
-
 scoops:
   - name: kronk
     repository:

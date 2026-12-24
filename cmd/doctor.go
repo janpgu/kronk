@@ -88,7 +88,6 @@ func printSetupInstructions(binary string) {
 		fmt.Println("  including on battery.")
 	default:
 		fmt.Printf("  This adds the following crontab entry:\n")
-		fmt.Printf("  * * * * * %s tick\n", binary)
+		fmt.Printf("  * * * * * %s tick\n", cronBinary(binary))
 	}
 }
-
