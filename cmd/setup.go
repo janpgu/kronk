@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"encoding/xml"
 	"fmt"
 	"os"
 	"os/exec"
@@ -19,7 +20,8 @@ var setupCmd = &cobra.Command{
 	Long: `Sets up the system scheduler so that kronk runs automatically every minute.
 
 On Linux and macOS, adds a crontab entry.
-On Windows, writes a silent VBScript launcher and registers a Task Scheduler task.
+On Windows, creates or updates the kronk task to run kronk.exe tick directly.
+Running setup enables the task, even if it was previously disabled.
 
 Safe to run multiple times — existing entries are updated, not duplicated.`,
 	Args: cobra.NoArgs,
@@ -122,20 +124,25 @@ func setupUnix(binary string) error {
 	return nil
 }
 
-// setupWindows writes a silent VBScript launcher and registers a Task Scheduler task.
 func setupWindows(binary string) error {
-	installDir := filepath.Dir(binary)
-	vbsPath := filepath.Join(installDir, "kronk-tick.vbs")
-
-	// Write the VBScript wrapper that launches kronk tick with no console window.
-	vbsContent := fmt.Sprintf(`CreateObject("WScript.Shell").Run "%s tick", 0, False`, binary)
-	if err := os.WriteFile(vbsPath, []byte(vbsContent), 0644); err != nil {
-		return fmt.Errorf("could not write launcher script: %w", err)
+	err := registerWindowsTask(binary, func(name string, args ...string) ([]byte, error) {
+		return exec.Command(name, args...).CombinedOutput()
+	})
+	if err != nil {
+		return err
 	}
-	ui.PrintSuccess(fmt.Sprintf("Silent launcher written: %s", vbsPath))
+	ui.PrintSuccess("Task Scheduler task 'kronk' registered (runs every minute, including on battery)")
+	return nil
+}
 
-	// Build the Task Scheduler XML definition.
-	// Note: no encoding declaration — schtasks accepts UTF-8 without it.
+func registerWindowsTask(binary string, run func(string, ...string) ([]byte, error)) error {
+	var command strings.Builder
+	if err := xml.EscapeText(&command, []byte(binary)); err != nil {
+		return fmt.Errorf("could not encode executable path: %w", err)
+	}
+
+	// Task Scheduler now tracks the tick itself. Leave timeouts and per-job
+	// exclusion to the worker so a long job doesn't stop other ticks.
 	taskXML := fmt.Sprintf(`<?xml version="1.0"?>
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
   <RegistrationInfo>
@@ -154,34 +161,35 @@ func setupWindows(binary string) error {
   <Settings>
     <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
     <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
-    <ExecutionTimeLimit>PT5M</ExecutionTimeLimit>
-    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+    <MultipleInstancesPolicy>Parallel</MultipleInstancesPolicy>
     <Enabled>true</Enabled>
   </Settings>
   <Actions>
     <Exec>
-      <Command>wscript.exe</Command>
-      <Arguments>//B "%s"</Arguments>
+      <Command>%s</Command>
+      <Arguments>tick</Arguments>
     </Exec>
   </Actions>
-</Task>`, vbsPath)
+</Task>`, command.String())
 
-	// Write XML to a temp file — schtasks requires a file path.
-	xmlPath := filepath.Join(os.TempDir(), "kronk-task.xml")
-	if err := os.WriteFile(xmlPath, []byte(taskXML), 0644); err != nil {
-		return fmt.Errorf("could not write task XML: %w", err)
-	}
-	defer os.Remove(xmlPath)
-
-	// Remove existing task silently before re-creating.
-	exec.Command("schtasks", "/delete", "/tn", "kronk", "/f").Run() //nolint:errcheck
-
-	// Register the task.
-	out, err := exec.Command("schtasks", "/create", "/tn", "kronk", "/xml", xmlPath, "/f").CombinedOutput()
+	file, err := os.CreateTemp("", "kronk-task-*.xml")
 	if err != nil {
-		return fmt.Errorf("could not register Task Scheduler task: %s", strings.TrimSpace(string(out)))
+		return fmt.Errorf("could not create task XML: %w", err)
+	}
+	defer os.Remove(file.Name())
+	_, writeErr := file.WriteString(taskXML)
+	closeErr := file.Close()
+	if writeErr != nil {
+		return fmt.Errorf("could not write task XML: %w", writeErr)
+	}
+	if closeErr != nil {
+		return fmt.Errorf("could not close task XML: %w", closeErr)
 	}
 
-	ui.PrintSuccess("Task Scheduler task 'kronk' registered (runs every minute, including on battery)")
+	out, err := run("schtasks.exe", "/create", "/tn", "kronk", "/xml", file.Name(), "/f")
+	if err != nil {
+		return fmt.Errorf("could not register Task Scheduler task: %w: %s", err, strings.TrimSpace(string(out)))
+	}
 	return nil
 }

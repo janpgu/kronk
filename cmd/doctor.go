@@ -84,7 +84,7 @@ func printSetupInstructions(binary string) {
 
 	switch runtime.GOOS {
 	case "windows":
-		fmt.Println("  This registers a Task Scheduler task that runs kronk every minute,")
+		fmt.Println("  This enables the kronk task to run kronk.exe tick every minute,")
 		fmt.Println("  including on battery.")
 	default:
 		fmt.Printf("  This adds the following crontab entry:\n")
