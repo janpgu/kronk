@@ -43,5 +43,3 @@ scoops:
     homepage: "https://github.com/janpgu/kronk"
     description: "Pull the lever. Zero-infrastructure job scheduler with history, retries, and natural language scheduling."
     license: "MIT"
-    post_install:
-      - "kronk setup"

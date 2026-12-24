@@ -36,6 +36,11 @@ jobs:
       - name: Test
         run: go test ./...
 
+      - name: Test the Windows installer offline
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./.github/test-install.ps1
+
       - name: Install GoReleaser
         if: runner.os == 'Linux'
         uses: goreleaser/goreleaser-action@v7
@@ -43,10 +48,11 @@ jobs:
           version: "~> v2"
           install-only: true
 
-      - name: Check release configuration and test Homebrew packaging
+      - name: Check release configuration and test Homebrew and Scoop packaging
         if: runner.os == 'Linux'
         run: |
           goreleaser check
           goreleaser release --snapshot
+          jq -e '(.pre_install == null) and (.post_install == null)' dist/scoop/kronk.json
           erb -T - .github/kronk.rb.erb > dist/kronk.rb
           ruby -c dist/kronk.rb

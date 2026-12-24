@@ -85,7 +85,13 @@ scoop bucket add kronk https://github.com/janpgu/scoop-kronk
 scoop install kronk
 ```
 
-Scoop runs `kronk setup` automatically to register with Task Scheduler.
+Windows installation leaves Task Scheduler alone. To enable automatic scheduling, run `kronk setup` once. You can use `kronk trigger` without registering a task.
+
+**Upgrading from v0.4.0 or earlier?** Earlier installers registered a VBScript launcher. After upgrading to a version with direct registration, run `kronk setup` to replace the old task. This also enables a previously disabled task. Skip setup if you want to keep it disabled.
+
+The new task runs `kronk.exe tick` directly every minute, including on battery. A console window may appear while it runs. To pause automatic scheduling without changing any job definitions, run `Disable-ScheduledTask -TaskPath '\' -TaskName 'kronk'` in PowerShell.
+
+If Microsoft Defender quarantines Kronk, leave it quarantined and check Protection History. Include the release version, architecture and detection name when reporting the issue. Keep local job data and private paths out of public reports.
 
 **Or build from source:**
 
