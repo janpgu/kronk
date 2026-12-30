@@ -3,22 +3,35 @@
   <img src="logo.svg" alt="kronk" width="420">
 </picture>
 
+[![CI](https://github.com/janpgu/kronk/actions/workflows/ci.yml/badge.svg)](https://github.com/janpgu/kronk/actions/workflows/ci.yml)
+[![Go 1.25+](https://img.shields.io/badge/go-1.25+-00ADD8?style=flat&logo=go&logoColor=white)](go.mod)
+[![MIT license](https://img.shields.io/badge/license-MIT-green?style=flat)](LICENSE)
+![Windows, macOS and Linux](https://img.shields.io/badge/platform-windows%20%7C%20macos%20%7C%20linux-lightgrey?style=flat)
+
 # Cron with a memory
 
-Schedule your own commands. Come back tomorrow and ask what happened.
+Schedule a command. Come back tomorrow and ask what happened.
 
-For example, if your backup script is called `backup.py`, schedule it for 2am each night and check its history with `why`.
+From the directory containing `backup.py`, schedule it for 2am every night, run it once now, and check the result.
 
 ```sh
-kronk every night -- python backup.py
+kronk every night -- python3 backup.py
+kronk trigger backup
 kronk why backup
 ```
 
-Kronk stores your jobs and run history in SQLite. Cron or Windows Task Scheduler wakes it up every minute. Kronk runs what's due, saves the output and exit code, then exits.
+Kronk stores jobs and run history in SQLite. After `kronk setup`, cron or Windows Task Scheduler wakes Kronk every minute. It runs due jobs, saves their output and exit codes, then exits.
+
+[Install](#install) · [Schedule a job](#schedule-a-job) · [Commands](#commands) · [Schedules](#schedules)
 
 ## Try a success and a failure
 
-This demo uses Python 3 and a POSIX shell. It runs in a temporary directory with its own database. You can try it without registering a scheduler.
+The first backup succeeds. Then we rename the input file and run the same job again. `kronk why backup` shows both results and the error that explains the failure.
+
+<details>
+<summary>Run the demo with Kronk, Python 3 and a POSIX shell</summary>
+
+The demo uses a temporary directory and a separate database. You can skip `kronk setup`.
 
 ```sh
 (
@@ -46,7 +59,7 @@ PYTHON
 )
 ```
 
-Example output from `why` follows. Times will vary.
+</details>
 
 ```text
 backup (active)
@@ -58,27 +71,21 @@ Next run: 2026-12-24 02:00:00 CET
 
 Wrong lever. The failure stays in history and the job is still scheduled for 2am.
 
-<img src="https://media1.tenor.com/m/mcS-PaTlDawAAAAd/pull-the-lever-wrong-lever.gif" width="360">
-
-[![CI](https://github.com/janpgu/kronk/actions/workflows/ci.yml/badge.svg)](https://github.com/janpgu/kronk/actions/workflows/ci.yml)
-![Go](https://img.shields.io/badge/go-1.25+-00ADD8?style=flat&logo=go&logoColor=white)
-![License](https://img.shields.io/badge/license-MIT-green?style=flat)
-![Platform](https://img.shields.io/badge/platform-windows%20%7C%20macos%20%7C%20linux-lightgrey?style=flat)
+<img src="https://media1.tenor.com/m/mcS-PaTlDawAAAAd/pull-the-lever-wrong-lever.gif" alt="Kronk pulls the wrong lever and opens a trapdoor" width="360">
 
 ---
 
 ## Install
 
-**macOS / Linux via Homebrew:**
+### macOS and Linux via Homebrew
 
 ```sh
 brew install janpgu/kronk/kronk
-kronk setup
 ```
 
-Run `kronk setup` once after installing or upgrading from v0.3.0. It registers a stable Homebrew path with cron so future upgrades keep working.
+For automatic scheduling, run `kronk setup` once after installing or upgrading from v0.3.0. It registers a stable Homebrew path with cron so future upgrades keep working.
 
-**Windows via Scoop:**
+### Windows via Scoop
 
 ```powershell
 scoop bucket add kronk https://github.com/janpgu/scoop-kronk
@@ -95,7 +102,9 @@ To pause the task, run `Disable-ScheduledTask -TaskPath '\' -TaskName 'kronk'` i
 
 If Microsoft Defender quarantines Kronk, leave it quarantined and check Protection History. Include the release version, architecture and detection name when reporting the issue. Keep local job data and private paths out of public reports.
 
-**Or build from source:**
+### Build from source
+
+Building from source requires Go 1.25+. The pure Go SQLite driver needs no C compiler.
 
 ```sh
 go install github.com/janpgu/kronk@latest
@@ -107,26 +116,36 @@ For automatic scheduling on Windows, also install the launcher in the same direc
 go install -ldflags="-H=windowsgui" github.com/janpgu/kronk/cmd/kronk-tick@latest
 ```
 
-Then run `kronk setup` to register with the system scheduler.
-
-Building from source requires Go 1.25+. The pure Go SQLite driver needs no C compiler.
+Run `kronk setup` to enable automatic scheduling.
 
 ---
 
 ## Schedule a job
 
+Use `every` to run a program directly. Put Kronk flags before `--` and the program and its arguments after it. In this example, `sync.py` receives `Team files` as one argument.
+
 ```sh
-kronk every night -- python backup.py
-kronk every 5 minutes --name sync --retries 2 -- python sync.py --target "Team files"
-kronk add "python report.py | gzip > report.gz" --name report --schedule "every friday"
-kronk status
-kronk history --job backup
+kronk every 5 minutes --name sync --retries 2 -- python3 sync.py --target "Team files"
 ```
 
-- **Use `every` for programs.** Put Kronk flags before `--`. The program receives the arguments after it directly, including spaces and flags. The default name comes from the program or a recognized script such as `backup.py`. Use `--name` to choose another. In `kronk edit`, these commands appear as JSON arrays. To copy a program, duplicate its line, give it a new name, and leave the JSON array intact.
-- **Use `add` for shell commands.** Supply one command string for `sh -c` on Unix or `cmd /C` on Windows. This supports pipelines and redirection.
-- **Run from your project directory when adding a job.** Kronk saves that directory for new jobs created with `add`, `every` or `edit`. Check it with `kronk show backup`. A missing directory causes a recorded failure. Older jobs without a saved directory inherit the directory of the process running Kronk.
-- **Check the scheduler's environment.** Kronk doesn't save a copy of your environment. Use an absolute executable path if your scheduler has a different `PATH`. Keep secrets out of commands, arguments and output since these can be stored in SQLite.
+Use `add` for pipelines and redirection. Kronk passes the command string to `sh -c` on Unix or `cmd /C` on Windows.
+
+```sh
+kronk add "python3 report.py | gzip > report.gz" --name report --schedule "every friday"
+```
+
+Check the schedule, working directory and recent runs.
+
+```sh
+kronk status
+kronk show sync
+kronk history --job sync
+```
+
+- **Job names.** Without `--name`, `every` uses the program or a recognized script name. For example, `python3 backup.py` becomes `backup`.
+- **Working directory.** Run `add`, `every` or `edit` from your project directory. Kronk saves it for new jobs and records a failure if it disappears. Older jobs without a saved directory inherit Kronk's working directory.
+- **Environment.** Kronk doesn't save your environment. Use an absolute executable path if the scheduler has a different `PATH`. Keep secrets out of commands, arguments and output since Kronk stores them in SQLite.
+- **Editing jobs.** In `kronk edit`, programs scheduled with `every` appear as JSON arrays. To copy a program, duplicate its line, give it a new name, and leave the array intact.
 
 ---
 
@@ -135,40 +154,34 @@ kronk history --job backup
 | Command | Description |
 |---|---|
 | `kronk every <schedule> [flags] -- <program> [args...]` | Schedule a program with literal arguments |
-| `kronk add <cmd> --name <n> --schedule <s> [--retries N] [--timeout N]` | Add a new job |
+| `kronk add <cmd> --name <name> --schedule <schedule> [flags]` | Schedule a shell command |
 | `kronk status` | Show all jobs and their next run time |
 | `kronk show <name>` | Show all details for a single job |
 | `kronk pause <name>` | Pause a job without removing it |
 | `kronk resume <name>` | Resume a paused job |
 | `kronk why <name>` | Show the last success, failure and error output |
-| `kronk history [--job <n>] [--limit 20]` | Show recent run history |
+| `kronk history [--job <name>] [--limit N]` | Show recent runs (default 20) |
 | `kronk tick [--verbose]` | Run all due jobs |
-| `kronk run` | Long-running mode: tick every 30 seconds |
+| `kronk run` | Run in the foreground and tick every 30 seconds |
 | `kronk trigger <name>` | Run a job immediately |
 | `kronk remove <name>` | Remove a job and its history |
 | `kronk prune [--days N]` | Delete finished runs older than N days (default 30) |
-| `kronk edit` | Edit all jobs in $EDITOR |
+| `kronk edit` | Edit all jobs in `$EDITOR` |
 | `kronk export [--file jobs.json]` | Export all job definitions to JSON |
 | `kronk import <file> [--overwrite]` | Import job definitions from a JSON file |
-| `kronk setup` | Register kronk with the system scheduler |
+| `kronk setup` | Register Kronk with the system scheduler |
 | `kronk doctor` | Print config and setup instructions |
-| `kronk version` | Print the kronk version |
+| `kronk version` | Print the Kronk version |
 
-**Flags available on all commands:**
+Both `every` and `add` accept [`--retries N`](#failures-and-retries) and [`--timeout N`](#timeouts).
 
-| Flag | Description |
-|---|---|
-| `--db <path>` | Use a specific database file |
-
-Kronk checks the `--db` flag first, then the `KRONK_DB` environment variable, then the platform default (`~/.kronk/kronk.db` on Unix, `%APPDATA%\kronk\kronk.db` on Windows).
+All commands accept `--db <path>`. Kronk checks this flag first, then the `KRONK_DB` environment variable, then the platform default (`~/.kronk/kronk.db` on Unix, `%APPDATA%\kronk\kronk.db` on Windows).
 
 ---
 
 ## Schedules
 
-Use a natural language schedule or a raw cron expression with `--schedule`.
-
-Kronk rejects schedules with no match in the next five years, such as February 31. If a previously saved job has an impossible schedule, the first tick that finds it due reports the error and clears its deadline without running it. Correct the schedule with `kronk edit`.
+For phrases starting with `every`, use the phrase directly, as in `kronk every night -- python3 backup.py`. With `kronk add`, pass the full phrase or a cron expression to `--schedule`, such as `--schedule "twice a day"` or `--schedule "0 2 * * *"`.
 
 | Input | Cron |
 |---|---|
@@ -176,6 +189,7 @@ Kronk rejects schedules with no match in the next five years, such as February 3
 | `every 5 minutes` | `*/5 * * * *` |
 | `every hour` | `0 * * * *` |
 | `every 6 hours` | `0 */6 * * *` |
+| `every day` | `0 9 * * *` |
 | `every day at 9am` | `0 9 * * *` |
 | `every day at 3:30pm` | `30 15 * * *` |
 | `every night` | `0 2 * * *` |
@@ -185,14 +199,16 @@ Kronk rejects schedules with no match in the next five years, such as February 3
 | `every weekday` | `0 9 * * 1-5` |
 | `every weekend` | `0 10 * * 6,0` |
 | `twice a day` | `0 9,21 * * *` |
-| `0 2 * * *` | passed through as-is |
+
+Kronk rejects schedules with no match in the next five years, such as February 31. If a previously saved job has an impossible schedule, the first tick that finds it due reports the error and clears its deadline without running it. Correct the schedule with `kronk edit`.
 
 ---
 
 ## Failures and retries
 
 ```sh
-kronk add "python flaky.py" --name flaky --schedule "every hour" --retries 3
+kronk every hour --retries 3 -- python3 flaky.py
+kronk trigger flaky
 kronk why flaky
 ```
 
@@ -206,16 +222,16 @@ Success or exhausted retries schedule the next regular occurrence. A failed comm
 
 ---
 
-## Export and Import
+## Export and import
 
-Back up your job definitions or move them to another machine:
+Back up your job definitions with `export`. Use `import` to restore them on the destination machine.
 
 ```sh
 kronk export --file jobs.json
 kronk import jobs.json
 ```
 
-Without `--file`, `export` prints to stdout so you can pipe it:
+Without `--file`, `export` writes to stdout. You can pipe the definitions over SSH to a host with `/dev/stdin`.
 
 ```sh
 kronk export | ssh remote-host kronk import /dev/stdin
@@ -230,10 +246,10 @@ Review commands and absolute `working_dir` paths before importing on another mac
 ## Timeouts
 
 ```sh
-kronk add "python long_export.py" --name export --schedule "every night" --timeout 300
+kronk every night --name export --timeout 300 -- python3 long_export.py
 ```
 
-`--timeout` is in seconds. If the process is still running after that many seconds, kronk kills it and records the run as failed with `killed: exceeded timeout of Ns` in stderr. A timeout of `0` (the default) means no limit.
+`--timeout` is in seconds. In this example, if the process is still running after five minutes, Kronk kills it and records a failure with `killed: exceeded timeout of 300s` in stderr. A timeout of `0` (the default) means no limit.
 
 ---
 
